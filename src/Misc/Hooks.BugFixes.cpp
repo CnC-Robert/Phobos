@@ -3653,3 +3653,22 @@ DEFINE_HOOK(0x4DA90E, FootClass_AI_WalkRateZeroProtect, 0x6)
 	R->EDX(1);
 	return 0x4DA914;
 }
+
+DEFINE_HOOK(0x740709, UnitClass_WhatAction_SimpleDeployer_ShowCursor, 0x6)
+{
+	enum { SkipDeployCheck = 0x74072B, Epilogue = 0x740801 };
+
+	GET(UnitClass*, pThis, ESI);
+
+	if (pThis->Type->IsSimpleDeployer) {
+		if (pThis->Deploying || pThis->Undeploying) {
+			R->Stack(STACK_OFFSET(0x2C, 0x4), Action::NoMove);
+			return Epilogue;
+		}
+
+		return SkipDeployCheck;
+	}
+
+	R->AL(pThis->Deployed);
+	return 0;
+}
