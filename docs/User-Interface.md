@@ -579,6 +579,19 @@ DisplayIncome.Houses=      ; Affected House Enumeration, defaults to [AudioVisua
 DisplayIncome.Offset=0,0   ; X,Y, pixels relative to default
 ```
 
+### Voxel supersampling
+
+- Vehicle voxels can now be rendered at 2x resolution in each direction and smoothly scaled back to their original size, reducing jagged edges and flickering of small details.
+  - Applies to vehicles, aircraft and voxel turrets of buildings. Shadows, voxel projectiles and voxel debris are not affected.
+  - Vehicles that are cloaking or warping are temporarily drawn in original quality.
+  - Voxel cache is not used when this is enabled, which increases CPU usage in battles with a lot of vehicles.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+VoxelSupersampling=false  ; boolean
+```
+
 ## Hotkey Commands
 
 ### `[ ]` Cycle Selection
