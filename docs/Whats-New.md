@@ -194,6 +194,8 @@ HideLightFlashEffects=false      ; boolean
 HideLaserTrailEffects=false      ; boolean
 HideShakeEffects=false           ; boolean
 VoxelSupersampling=false         ; boolean
+VoxelSupersampling.Scale=2       ; integer, 2 or 4
+VoxelSupersampling.Sharpness=50  ; integer, percents, ranged in [0, 100]
 PreserveCSFWhitespace=false      ; boolean
 ```
 

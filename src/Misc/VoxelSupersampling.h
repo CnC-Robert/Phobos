@@ -5,15 +5,15 @@
 #include <cstdint>
 #include <cstring>
 
-// Game-independent part of the voxel supersampling: rasterizing voxel sections at twice the
-// resolution of the vanilla 256x256 voxel buffer, and averaging the resulting samples.
+// Game-independent part of the voxel supersampling: rasterizing voxel sections at 2x or 4x the
+// resolution of the vanilla 256x256 voxel buffer, and merging the resulting samples.
 // The glue between this and the game is in Hooks.VoxelSupersampling.cpp.
 namespace VoxelSupersampling
 {
-	constexpr int Scale = 2;
-	constexpr int SampleCount = Scale * Scale;
+	constexpr int MaxScale = 4;
+	constexpr int MaxSampleCount = MaxScale * MaxScale;
 	constexpr int LowSize = 256; // Dimensions of vanilla voxel buffer
-	constexpr int HighSize = LowSize * Scale;
+	constexpr int MaxHighSize = LowSize * MaxScale;
 
 	struct Section
 	{
@@ -34,6 +34,13 @@ namespace VoxelSupersampling
 	class Rasterizer
 	{
 	public:
+		// Has to be called before anything else. The scale has to be a power of 2, up to MaxScale.
+		void SetScale(int scale)
+		{
+			this->Scale = scale;
+			this->HighSize = LowSize * scale;
+		}
+
 		// Clears the area the model is going to cover. Coordinates are in vanilla buffer pixels.
 		void Begin(float minX, float minY, float maxX, float maxY)
 		{
@@ -47,8 +54,8 @@ namespace VoxelSupersampling
 
 			for (int y = top; y < bottom && left < right; ++y)
 			{
-				std::memset(&this->Color[y * HighSize + left], 0, right - left);
-				std::fill_n(&this->Depth[y * HighSize + left], right - left, INT32_MIN);
+				std::memset(&this->Color[y * this->HighSize + left], 0, right - left);
+				std::fill_n(&this->Depth[y * this->HighSize + left], right - left, INT32_MIN);
 			}
 		}
 
@@ -96,8 +103,8 @@ namespace VoxelSupersampling
 								: pData[0];
 
 							this->Splat(
-								static_cast<int>(std::floor((base[0] + z * section.AxisZ[0]) * Scale + offsetX)),
-								static_cast<int>(std::floor((base[1] + z * section.AxisZ[1]) * Scale + offsetY)),
+								static_cast<int>(std::floor((base[0] + z * section.AxisZ[0]) * this->Scale + offsetX)),
+								static_cast<int>(std::floor((base[1] + z * section.AxisZ[1]) * this->Scale + offsetY)),
 								width,
 								height,
 								static_cast<int>((base[2] + z * section.AxisZ[2]) * DepthPrecision) + orderBias,
@@ -110,49 +117,49 @@ namespace VoxelSupersampling
 			}
 		}
 
-		// Extracts one of the samples for a run of pixels, starting from given offset in vanilla voxel buffer.
+		// Extracts one of the samples for a run of pixels in a single line, starting from given offset in vanilla voxel buffer.
 		void ReadSample(uint8_t* pOut, int offset, int length, int sample) const
 		{
-			const int sampleX = sample % Scale;
-			const int sampleY = sample / Scale;
+			const int sampleX = sample % this->Scale;
+			const int sampleY = sample / this->Scale;
+
+			const int x = offset % LowSize;
+			const int y = offset / LowSize;
+			const uint8_t* pColor = &this->Color[(y * this->Scale + sampleY) * this->HighSize + x * this->Scale + sampleX];
 
 			for (int i = 0; i < length; ++i)
-			{
-				const int x = (offset + i) % LowSize;
-				const int y = (offset + i) / LowSize;
-				pOut[i] = this->Color[(y * Scale + sampleY) * HighSize + x * Scale + sampleX];
-			}
+				pOut[i] = pColor[i * this->Scale];
 		}
 
 	private:
 		static constexpr float DepthPrecision = 256.0f;
 		static constexpr int DepthOrderStep = 1 << 20; // Fits 64 sections with depth in range of +-2048 pixels
-		static constexpr int MaxSplatSize = 8;
+		static constexpr int MaxSplatScale = 4; // In vanilla pixels
 
-		static int ToHigh(float value)
+		int ToHigh(float value) const
 		{
-			return std::clamp(static_cast<int>(value * Scale), 0, HighSize);
+			return std::clamp(static_cast<int>(value * this->Scale), 0, this->HighSize);
 		}
 
 		// Size of the projected voxel along given axis of the screen. Models only contain the voxels on their surface, so
 		// anything smaller would leave holes on slopes, where neighboring voxels only touch by their edges.
 		// The game draws every voxel as 2x1 pixels instead, regardless of the scale and rotation of the model.
-		static int GetSplatSize(const Section& section, int axis)
+		int GetSplatSize(const Section& section, int axis) const
 		{
 			const float extent = std::abs(section.AxisX[axis]) + std::abs(section.AxisY[axis]) + std::abs(section.AxisZ[axis]);
-			return std::clamp(static_cast<int>(std::lround(extent * Scale)), Scale, MaxSplatSize);
+			return std::clamp(static_cast<int>(std::lround(extent * this->Scale)), this->Scale, MaxSplatScale * this->Scale);
 		}
 
 		void Splat(int left, int top, int width, int height, int depth, uint8_t color)
 		{
-			const int right = std::min(left + width, HighSize);
-			const int bottom = std::min(top + height, HighSize);
+			const int right = std::min(left + width, this->HighSize);
+			const int bottom = std::min(top + height, this->HighSize);
 
 			for (int y = std::max(top, 0); y < bottom; ++y)
 			{
 				for (int x = std::max(left, 0); x < right; ++x)
 				{
-					const int index = y * HighSize + x;
+					const int index = y * this->HighSize + x;
 
 					if (depth > this->Depth[index])
 					{
@@ -163,25 +170,61 @@ namespace VoxelSupersampling
 			}
 		}
 
-		uint8_t Color[HighSize * HighSize];
-		int Depth[HighSize * HighSize];
+		int Scale;
+		int HighSize;
+		uint8_t Color[MaxHighSize * MaxHighSize];
+		int Depth[MaxHighSize * MaxHighSize];
 	};
 
-	// Averages 16-bit colors. Channel masks depend on pixel format of the display.
-	inline uint16_t AverageSamples(const uint16_t(&samples)[SampleCount], const uint32_t(&channelMasks)[3])
+	// Merges lines of 16-bit colors, amount of which has to be a power of 2, into one that initially contains the background.
+	// Channel masks depend on pixel format of the display.
+	//
+	// Average of the samples is the smoothest, but it blurs small details and makes anything thinner than a pixel fade into
+	// the background. Sharpness (0-256) blends it with a single sample, or the background if most of the pixel is empty.
+	// Voxels are never drawn smaller than a pixel, so always using the same sample doesn't skip any of them.
+	inline void MergeLines(uint16_t* pPixels, const uint16_t(*pLines)[LowSize], int lineCount, int length, int sharpness, const uint32_t(&channelMasks)[3])
 	{
-		uint32_t result = 0;
+		int shift = 0;
 
-		for (const uint32_t mask : channelMasks)
+		while ((1 << shift) < lineCount)
+			++shift;
+
+		for (int i = 0; i < length; ++i)
 		{
-			uint32_t sum = (mask & (0u - mask)) * (SampleCount / 2); // Round to nearest
+			const uint32_t background = pPixels[i];
+			uint32_t sharp = background;
+			int covered = 0;
 
-			for (const uint16_t sample : samples)
-				sum += sample & mask;
+			for (int line = lineCount - 1; line >= 0; --line)
+			{
+				if (pLines[line][i] != background)
+				{
+					sharp = pLines[line][i];
+					++covered;
+				}
+			}
 
-			result |= (sum / SampleCount) & mask;
+			if (!covered)
+				continue;
+
+			if (covered * 2 < lineCount)
+				sharp = background;
+
+			uint32_t result = 0;
+
+			for (const uint32_t mask : channelMasks)
+			{
+				const uint32_t unit = mask & (0u - mask);
+				uint32_t sum = unit * (lineCount / 2); // Round to nearest
+
+				for (int line = 0; line < lineCount; ++line)
+					sum += pLines[line][i] & mask;
+
+				const uint32_t average = (sum >> shift) & mask;
+				result |= ((average * (256 - sharpness) + (sharp & mask) * sharpness + unit * 128) >> 8) & mask;
+			}
+
+			pPixels[i] = static_cast<uint16_t>(result);
 		}
-
-		return static_cast<uint16_t>(result);
 	}
 }

@@ -581,7 +581,8 @@ DisplayIncome.Offset=0,0   ; X,Y, pixels relative to default
 
 ### Voxel supersampling
 
-- Vehicle voxels can now be rendered at 2x resolution in each direction and smoothly scaled back to their original size, reducing jagged edges and flickering of small details.
+- Vehicle voxels can now be rendered at 2x or 4x resolution in each direction (set by `VoxelSupersampling.Scale`) and smoothly scaled back to their original size, reducing jagged edges and flickering of small details.
+  - `VoxelSupersampling.Sharpness` controls how the result is scaled back. 0 is the smoothest, higher values preserve more contrast and thin parts like barrels, at the cost of more jagged edges.
   - Applies to vehicles, aircraft and voxel turrets of buildings. Shadows, voxel projectiles and voxel debris are not affected.
   - Vehicles that are cloaking or warping are temporarily drawn in original quality.
   - Voxel cache is not used when this is enabled, which increases CPU usage in battles with a lot of vehicles.
@@ -589,7 +590,9 @@ DisplayIncome.Offset=0,0   ; X,Y, pixels relative to default
 In `RA2MD.INI`:
 ```ini
 [Phobos]
-VoxelSupersampling=false  ; boolean
+VoxelSupersampling=false         ; boolean
+VoxelSupersampling.Scale=2       ; integer, 2 or 4
+VoxelSupersampling.Sharpness=50  ; integer, percents, ranged in [0, 100]
 ```
 
 ## Hotkey Commands

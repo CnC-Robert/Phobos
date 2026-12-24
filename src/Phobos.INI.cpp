@@ -77,6 +77,8 @@ int Phobos::Config::SuperWeaponSidebar_RequiredSignificance = 0;
 bool Phobos::Config::ShowGameTime = false;
 int Phobos::Config::ShowGameTime_BoardOpacity = 40;
 bool Phobos::Config::VoxelSupersampling = false;
+int Phobos::Config::VoxelSupersampling_Scale = 2;
+int Phobos::Config::VoxelSupersampling_Sharpness = 50;
 bool Phobos::Config::CycleTypeSelectionPrintSummary = true;
 // Hotkeys
 bool Phobos::Config::NextIdleHarvesterCommand = true;
@@ -130,6 +132,8 @@ DEFINE_HOOK(0x5FACDF, OptionsClass_LoadSettings_LoadPhobosSettings, 0x5)
 	Phobos::Config::ShowGameTime = CCINIClass::INI_RA2MD.ReadBool(phobosSection, "ShowGameTime", false);
 	Phobos::Config::ShowGameTime_BoardOpacity = CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "ShowGameTime.BoardOpacity", 40);
 	Phobos::Config::VoxelSupersampling = CCINIClass::INI_RA2MD.ReadBool(phobosSection, "VoxelSupersampling", false);
+	Phobos::Config::VoxelSupersampling_Scale = CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "VoxelSupersampling.Scale", 2) >= 4 ? 4 : 2;
+	Phobos::Config::VoxelSupersampling_Sharpness = std::clamp(CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "VoxelSupersampling.Sharpness", 50), 0, 100);
 
 	// Custom game speeds, 6 - i so that GS6 is index 0, just like in the engine
 	Phobos::Config::CampaignDefaultGameSpeed = 6 - CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "CampaignDefaultGameSpeed", 4);

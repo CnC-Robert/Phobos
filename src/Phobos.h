@@ -117,6 +117,8 @@ public:
 		static bool ShowGameTime;
 		static int ShowGameTime_BoardOpacity;
 		static bool VoxelSupersampling;
+		static int VoxelSupersampling_Scale;
+		static int VoxelSupersampling_Sharpness;
 		static bool CycleTypeSelectionPrintSummary;
 		// Hotkeys
 		static bool NextIdleHarvesterCommand;

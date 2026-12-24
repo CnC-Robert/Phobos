@@ -13,8 +13,8 @@
 // Supersampling of vehicle voxels.
 //
 // The game renders voxels to a 256x256 8-bit buffer and blits that to the screen using ordinary blitters.
-// Here the same voxels are also rendered to a buffer of twice the size, and the blitter is wrapped so that it is
-// executed once for each of the 4 samples of a pixel, with the results averaged. All of the effects (remap, tint,
+// Here the same voxels are also rendered to a buffer 2 or 4 times the size, and the blitter is wrapped so that it is
+// executed once for each of the 4 or 16 samples of a pixel, with the results averaged. All of the effects (remap, tint,
 // lighting, translucency, Z-buffer) are thus still handled by the game, and edges get blended with whatever is behind.
 //
 // Units are first composed from body, turret & barrel on another 256x256 8-bit surface, and only that is blitted to
@@ -48,7 +48,7 @@ namespace VoxelSupersampling
 	constexpr int LowPixelCount = LowSize * LowSize;
 
 	static Rasterizer VoxelRasterizer;
-	static byte UnitPlanes[SampleCount][LowPixelCount];
+	static byte UnitPlanes[MaxSampleCount][LowPixelCount];
 	static const UnitClass* PlanesOwner = nullptr; // Unit being composed in the planes at the moment
 
 	static void SetVector(float(&out)[3], const Vector3D<float>& from, const Vector3D<float>& to, int divisor)
@@ -65,6 +65,7 @@ namespace VoxelSupersampling
 		const float offsetY = LowSize / 2 - (ModelMin.Y + ModelMax.Y) * 0.5f;
 		const float offsetZ = -(ModelMin.Z + ModelMax.Z) * 0.5f;
 
+		VoxelRasterizer.SetScale(Phobos::Config::VoxelSupersampling_Scale);
 		VoxelRasterizer.Begin(ModelMin.X + offsetX, ModelMin.Y + offsetY, ModelMax.X + offsetX, ModelMax.Y + offsetY);
 
 		for (int i = 0; i < SectionCount; ++i)
@@ -121,7 +122,7 @@ namespace VoxelSupersampling
 			if (!this->Logged)
 			{
 				this->Logged = true;
-				Debug::Log("Voxel supersampling is active for %s.\n", this->Source == SourceType::UnitPlanes ? "units" : "voxel models");
+				Debug::Log("Voxel supersampling (%dx) is active for %s.\n", Phobos::Config::VoxelSupersampling_Scale, this->Source == SourceType::UnitPlanes ? "units" : "voxel models");
 			}
 
 			this->Original = pOriginal;
@@ -178,6 +179,7 @@ namespace VoxelSupersampling
 				return;
 			}
 
+			const int sampleCount = Phobos::Config::VoxelSupersampling_Scale * Phobos::Config::VoxelSupersampling_Scale;
 			byte sourceLine[LowSize];
 
 			if (this->Composing)
@@ -190,7 +192,7 @@ namespace VoxelSupersampling
 				if (!PlanesOwner || destOffset < 0)
 					return;
 
-				for (int sample = 0; sample < SampleCount; ++sample)
+				for (int sample = 0; sample < sampleCount; ++sample)
 				{
 					VoxelRasterizer.ReadSample(sourceLine, sourceOffset, length, sample);
 					blit(&UnitPlanes[sample][destOffset], sourceLine);
@@ -200,9 +202,9 @@ namespace VoxelSupersampling
 			}
 
 			const auto pDestPixels = static_cast<WORD*>(pDest);
-			WORD destLines[SampleCount][LowSize];
+			WORD destLines[MaxSampleCount][LowSize];
 
-			for (int sample = 0; sample < SampleCount; ++sample)
+			for (int sample = 0; sample < sampleCount; ++sample)
 			{
 				std::memcpy(destLines[sample], pDestPixels, length * sizeof(WORD));
 
@@ -224,11 +226,8 @@ namespace VoxelSupersampling
 				(0xFFu >> Drawing::BlueShiftRight) << Drawing::BlueShiftLeft
 			};
 
-			for (int i = 0; i < length; ++i)
-			{
-				const WORD samples[] = { destLines[0][i], destLines[1][i], destLines[2][i], destLines[3][i] };
-				pDestPixels[i] = AverageSamples(samples, channelMasks);
-			}
+			const int sharpness = Phobos::Config::VoxelSupersampling_Sharpness * 256 / 100;
+			MergeLines(pDestPixels, destLines, sampleCount, length, sharpness, channelMasks);
 		}
 
 		SourceType Source;
@@ -280,7 +279,8 @@ DEFINE_HOOK(0x73B586, UnitClass_DrawVXL_SupersamplingBegin, 0x7)
 
 	if (Phobos::Config::VoxelSupersampling)
 	{
-		std::memset(VoxelSupersampling::UnitPlanes, 0, sizeof(VoxelSupersampling::UnitPlanes));
+		const int scale = Phobos::Config::VoxelSupersampling_Scale;
+		std::memset(VoxelSupersampling::UnitPlanes, 0, scale * scale * sizeof(VoxelSupersampling::UnitPlanes[0]));
 		VoxelSupersampling::PlanesOwner = pThis;
 	}
 
