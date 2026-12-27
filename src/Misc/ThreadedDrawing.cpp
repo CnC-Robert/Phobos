@@ -10,6 +10,7 @@
 #include <atomic>
 #include <bit>
 #include <intrin.h>
+#include <tuple>
 #include <utility>
 
 struct ThreadedDrawing::Statistics ThreadedDrawing::Statistics = {};
@@ -84,6 +85,7 @@ namespace ThreadedDrawingImpl
 
 	Surface* Target = nullptr;
 	Surface* CopiedSurface = nullptr;
+	bool HasSprites = false; // otherwise there are only copies, which do not need the depth and light
 
 	// ---- Drawing ----
 
@@ -259,6 +261,7 @@ namespace ThreadedDrawingImpl
 		QueueStart = QueueEnd;
 		CopiesEnd = 0;
 		CopiedSurface = nullptr;
+		HasSprites = false;
 		ThreadedDrawing::Statistics.WaitTime += __rdtsc() - start;
 	}
 
@@ -314,6 +317,13 @@ namespace ThreadedDrawingImpl
 			&& !(table >= 0x7E58B8 && table <= 0x7E58E8);
 	}
 
+	// Whether it uses the depth or light buffer. The others can only affect the recorded sprites through their target.
+	bool UsesDepth(const void* pBlitter)
+	{
+		const DWORD table = *static_cast<const DWORD*>(pBlitter);
+		return !(table >= 0x7E59A8 && table <= 0x7E5A48) && !(table >= 0x7E5AD0 && table <= 0x7E5B70);
+	}
+
 	// Pushed by pushad, followed by the stack of the game's function.
 	struct Registers
 	{
@@ -330,8 +340,8 @@ namespace ThreadedDrawingImpl
 	bool IsInUse(const Surface* pSurface)
 	{
 		return pSurface == Target || pSurface == CopiedSurface
-			|| (ZBuffer::Instance && pSurface == ZBuffer::Instance->Surface)
-			|| (ABuffer::Instance && pSurface == ABuffer::Instance->Surface);
+			|| (HasSprites && ZBuffer::Instance && pSurface == ZBuffer::Instance->Surface)
+			|| (HasSprites && ABuffer::Instance && pSurface == ABuffer::Instance->Surface);
 	}
 
 	// Prepares the next job. Returns nothing if the game has to draw this one itself.
@@ -351,6 +361,7 @@ namespace ThreadedDrawingImpl
 					Finish();
 
 				Target = pTarget;
+				HasSprites = true;
 				auto& job = Queue[QueueEnd % QueueSize];
 				job.Blitter = pBlitter;
 				job.Target = target;
@@ -361,8 +372,7 @@ namespace ThreadedDrawingImpl
 			}
 		}
 
-		// The routines for 8-bit pictures without depth cannot affect the recorded sprites.
-		if (*static_cast<const DWORD*>(pBlitter) < 0x7E5AD0 || *static_cast<const DWORD*>(pBlitter) > 0x7E5B70 || IsInUse(pTarget))
+		if ((HasSprites && UsesDepth(pBlitter)) || IsInUse(pTarget))
 			Finish();
 
 		++ThreadedDrawing::Statistics.Direct;
@@ -600,9 +610,13 @@ namespace ThreadedDrawingImpl
 		Active = Enabled;
 	}
 
-	void __fastcall LeaveTactical()
+	// The battlefield is drawn in three passes. The second one ends with the copy of the terrain, after which the game
+	// draws the sidebar, on a surface of its own. There is no need to wait for the terrain meanwhile.
+	void __fastcall LeaveTactical(int pass)
 	{
-		Finish();
+		if (pass != 1)
+			Finish();
+
 		Active = false;
 	}
 
@@ -625,6 +639,7 @@ namespace ThreadedDrawingImpl
 		__asm
 		{
 			pushad
+			mov ecx, [esp + 0x130] // third argument
 			call LeaveTactical
 			popad
 			pop edi
@@ -652,7 +667,9 @@ namespace ThreadedDrawingImpl
 		if ((isTerrain || isScreen) && RecordCopy(pTarget, *pArea, pSource, *pSourceArea))
 			return true;
 
-		Finish();
+		if (IsInUse(pTarget) || IsInUse(pSource))
+			Finish();
+
 		return OriginalCopy(pTarget, edx, pArea, pSource, pSourceArea, unknown1, unknown2);
 	}
 
@@ -671,8 +688,16 @@ namespace ThreadedDrawingImpl
 
 		static DWORD __fastcall Replacement(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
-			if (IsPending() && !(lock && SpriteCalls > 0) && IsInUse(reinterpret_cast<const Surface*>(ecx)))
-				Finish();
+			if (IsPending() && !(lock && SpriteCalls > 0))
+			{
+				bool inUse = IsInUse(reinterpret_cast<const Surface*>(ecx));
+
+				if constexpr (sizeof...(I) == 7) // copies from another surface
+					inUse = inUse || IsInUse(reinterpret_cast<const Surface*>(std::get<2>(std::tie(args...))));
+
+				if (inUse)
+					Finish();
+			}
 
 			return Original(ecx, edx, args...);
 		}
