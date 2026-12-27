@@ -728,6 +728,7 @@ namespace ThreadedDrawingImpl
 			{ 0x6D4B3E, { 0x5F, 0x5E, 0x5D, 0x5B, 0x81, 0xC4 } }, // pop edi, esi, ebp, ebx; add esp
 			{ 0x4AF1BF, { 0xE8 } }, { 0x4AF269, { 0xE8 } }, { 0x4AF323, { 0xE8 } }, { 0x707736, { 0xE8 } },
 			{ 0x706AE0, { 0xE8 } }, { 0x706E38, { 0xE8 } },
+			{ 0x73B377, { 0xE8 } }, { 0x73B3E5, { 0xE8 } }, { 0x73B446, { 0xE8 } },
 		};
 
 		for (const auto& code : codes)
@@ -762,6 +763,9 @@ void ThreadedDrawing::Install(int threads)
 	CallSite<0x4AF269, 10>::Install(&CallSite<0x4AF269, 10>::Sprite);
 	CallSite<0x707736, 13>::Install(&CallSite<0x707736, 13>::Sprite);
 	CallSite<0x4AF323, 10>::Install(&CallSite<0x4AF323, 10>::TemporarySprite);
+	CallSite<0x73B377, 10>::Install(&CallSite<0x73B377, 10>::TemporarySprite);
+	CallSite<0x73B3E5, 10>::Install(&CallSite<0x73B3E5, 10>::TemporarySprite);
+	CallSite<0x73B446, 10>::Install(&CallSite<0x73B446, 10>::TemporarySprite);
 
 	// These throw away the cached voxel pictures when the cache is full.
 	CallSite<0x706AE0, 0>::Install(&CallSite<0x706AE0, 0>::AfterFinish);
