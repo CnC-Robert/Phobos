@@ -11,6 +11,7 @@
 #include "Misc/FastBlitters.h"
 #include "Misc/FastOreSparkles.h"
 #include "Misc/FrameProfiler.h"
+#include "Misc/ThreadedDrawing.h"
 
 bool Phobos::UI::DisableEmptySpawnPositions = false;
 bool Phobos::UI::ExtendedToolTips = false;
@@ -138,10 +139,14 @@ DEFINE_HOOK(0x5FACDF, OptionsClass_LoadSettings_LoadPhobosSettings, 0x5)
 	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FastOreSparkles", true))
 		FastOreSparkles::Install();
 
+	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "ThreadedDrawing", true))
+		ThreadedDrawing::Install(CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "ThreadedDrawing.Threads", 0));
+
 	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler", false))
 	{
 		FrameProfiler::Install(CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler.CompareFastSprites", false),
 			CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler.CompareFastOreSparkles", false),
+			CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler.CompareThreadedDrawing", false),
 			CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler.SyncCheck", false));
 	}
 

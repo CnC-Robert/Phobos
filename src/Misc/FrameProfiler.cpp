@@ -1,6 +1,7 @@
 #include "FrameProfiler.h"
 #include "FastBlitters.h"
 #include "FastOreSparkles.h"
+#include "ThreadedDrawing.h"
 
 #include <BulletClass.h>
 #include <CRC.h>
@@ -10,6 +11,7 @@
 #include <FootClass.h>
 #include <HouseClass.h>
 #include <ScenarioClass.h>
+#include <TacticalClass.h>
 #include <TeamClass.h>
 #include <Unsorted.h>
 
@@ -91,7 +93,7 @@ namespace FrameProfilerImpl
 
 	constexpr DWORD ReportInterval = 1000; // ms
 	constexpr double LongestFrame = 1000.0; // ms, anything longer is a dialog or a loading pause
-	constexpr size_t LineCount = 16;
+	constexpr size_t LineCount = 17;
 
 	Totals CurrentFrame;
 	Totals Window;
@@ -110,7 +112,9 @@ namespace FrameProfilerImpl
 	bool HasReport = false;
 	bool CompareFastSprites = false;
 	bool CompareFastOreSparkles = false;
+	bool CompareThreadedDrawing = false;
 	bool SyncCheck = false;
+	unsigned int PictureChecksum = 0;
 	unsigned int Reports = 0;
 
 	void Switch(Category category)
@@ -169,7 +173,20 @@ namespace FrameProfilerImpl
 	{
 		CRCEngine crc {}; // has no constructor of its own
 		for (const auto pObject : objects)
-			pObject->ComputeCRC(crc);
+		{
+			if constexpr (std::is_same_v<T, TechnoClass>)
+			{
+				// Offline the checksum includes the player's selection, which must not count as a difference here.
+				const bool selected = pObject->IsSelected;
+				pObject->IsSelected = false;
+				pObject->ComputeCRC(crc);
+				pObject->IsSelected = selected;
+			}
+			else
+			{
+				pObject->ComputeCRC(crc);
+			}
+		}
 		return crc();
 	}
 
@@ -182,8 +199,38 @@ namespace FrameProfilerImpl
 		for (const auto value : random.Table)
 			state = _rotl(state, 5) ^ value;
 
-		fprintf(Output, ",%08X,%08X,%08X,%08X", GetChecksum(TechnoClass::Array),
+		fprintf(Output, ",%d,%d,%08X,%08X,%08X,%08X,%08X", TacticalClass::Instance->TacticalPos.X, TacticalClass::Instance->TacticalPos.Y, PictureChecksum, GetChecksum(TechnoClass::Array),
 			GetChecksum(BulletClass::Array), GetChecksum(HouseClass::Array) ^ _rotl(GetChecksum(TeamClass::Array), 7) ^ _rotl(GetChecksum(FactoryClass::Array), 13), state);
+	}
+
+	// The finished tactical view, to verify that a change to the drawing code does not affect the picture.
+	void UpdatePictureChecksum()
+	{
+		const auto pSurface = DSurface::Composite;
+
+		if (const auto pixels = static_cast<const byte*>(pSurface->Lock(0, 0)))
+		{
+			const int pitch = pSurface->GetPitch();
+			const auto& view = DSurface::ViewBounds;
+			unsigned int checksum = 0;
+
+			for (int y = view.Y; y < view.Y + view.Height; ++y)
+			{
+				const auto row = reinterpret_cast<const unsigned int*>(pixels + y * pitch);
+				unsigned int sum = 0, weighted = 0;
+
+				for (int x = view.X / 2; x < (view.X + view.Width) / 2; ++x)
+				{
+					sum += row[x];
+					weighted += sum;
+				}
+
+				checksum = _rotl(checksum, 5) ^ (weighted * 31 + sum);
+			}
+
+			PictureChecksum = checksum;
+			pSurface->Unlock();
+		}
 	}
 
 	void WriteFrame(double ticksPerMs)
@@ -197,7 +244,7 @@ namespace FrameProfilerImpl
 			fprintf(Output, ",%.3f", time / ticksPerMs);
 
 		const auto& counts = CurrentFrame.Counts;
-		fprintf(Output, ",%u,%u,%u,%u,%u,%d,%d,%d",
+		fprintf(Output, ",%u,%u,%u,%u,%u,%d,%d,%d,%d,%u,%u,%u,%.3f",
 			counts[static_cast<size_t>(Counter::Draws)],
 			counts[static_cast<size_t>(Counter::Sprites)],
 			counts[static_cast<size_t>(Counter::Voxels)],
@@ -205,7 +252,9 @@ namespace FrameProfilerImpl
 			counts[static_cast<size_t>(Counter::CacheFlushes)],
 			TechnoClass::Array.Count,
 			FastBlitters::IsEnabled(),
-			FastOreSparkles::IsEnabled());
+			FastOreSparkles::IsEnabled(), ThreadedDrawing::IsEnabled(), ThreadedDrawing::Statistics.Recorded,
+			ThreadedDrawing::Statistics.Direct, ThreadedDrawing::Statistics.Waits, ThreadedDrawing::Statistics.WaitTime / ticksPerMs);
+		ThreadedDrawing::Statistics = {};
 
 		if (SyncCheck)
 			WriteChecksums();
@@ -241,6 +290,7 @@ namespace FrameProfilerImpl
 		print(L"Other %.2f", time(Category::Other) + time(Category::Profiler));
 		print(CompareFastSprites ? L"Fast sprites %ls (comparing)" : L"Fast sprites %ls", FastBlitters::IsEnabled() ? L"on" : L"off");
 		print(CompareFastOreSparkles ? L"Fast ore sparkles %ls (comparing)" : L"Fast ore sparkles %ls", FastOreSparkles::IsEnabled() ? L"on" : L"off");
+		print(CompareThreadedDrawing ? L"Threaded drawing %ls (comparing)" : L"Threaded drawing %ls", ThreadedDrawing::IsEnabled() ? L"on" : L"off");
 		HasReport = true;
 	}
 
@@ -379,6 +429,9 @@ namespace FrameProfilerImpl
 					fflush(Output);
 
 				// Only between two reports, so that each one covers a single version.
+				if (CompareThreadedDrawing)
+					ThreadedDrawing::SetEnabled(!ThreadedDrawing::IsEnabled());
+
 				if (CompareFastSprites)
 					FastBlitters::SetEnabled(!FastBlitters::IsEnabled());
 
@@ -473,6 +526,14 @@ namespace FrameProfilerImpl
 		{
 			Count(counter);
 			const Scope scope(category);
+
+			if constexpr (category == Category::OreSparkles)
+			{
+				// These follow the clock instead of the frame number, which would make every picture different.
+				if (SyncCheck)
+					return 0;
+			}
+
 			return Call(ecx, edx, args...);
 		}
 
@@ -540,7 +601,11 @@ namespace FrameProfilerImpl
 
 			const auto result = Call(ecx, edx, args...);
 			const Scope scope(Category::Profiler);
-			DrawOverlay();
+
+			if (SyncCheck)
+				UpdatePictureChecksum(); // the overlay would make it differ
+			else
+				DrawOverlay();
 			return result;
 		}
 
@@ -702,8 +767,8 @@ namespace FrameProfilerImpl
 			fprintf(Output, "frame,total_ms");
 			for (const auto column : CategoryColumns)
 				fprintf(Output, ",%s", column);
-			fprintf(Output, ",draws,sprites,voxels,voxel_builds,cache_flushes,technos,fast_sprites,fast_ore_sparkles%s\n",
-				SyncCheck ? ",sync_technos,sync_bullets,sync_houses,sync_random" : "");
+			fprintf(Output, ",draws,sprites,voxels,voxel_builds,cache_flushes,technos,fast_sprites,fast_ore_sparkles,threaded_drawing,threaded_sprites,direct_sprites,threaded_waits,threaded_wait_ms%s\n",
+				SyncCheck ? ",view_x,view_y,picture,sync_technos,sync_bullets,sync_houses,sync_random" : "");
 			Debug::Log("[FrameProfiler] Started, writing to %s.\n", path);
 
 			strcpy_s(strrchr(path, '.'), 16, "-sprites.csv");
@@ -719,7 +784,7 @@ namespace FrameProfilerImpl
 	}
 }
 
-void FrameProfiler::Install(bool compareFastSprites, bool compareFastOreSparkles, bool syncCheck)
+void FrameProfiler::Install(bool compareFastSprites, bool compareFastOreSparkles, bool compareThreadedDrawing, bool syncCheck)
 {
 	static bool installed = false;
 
@@ -727,6 +792,11 @@ void FrameProfiler::Install(bool compareFastSprites, bool compareFastOreSparkles
 	{
 		installed = true;
 		FrameProfilerImpl::SyncCheck = syncCheck;
+		FrameProfilerImpl::CompareThreadedDrawing = compareThreadedDrawing && ThreadedDrawing::IsInstalled();
+
+		if (compareThreadedDrawing && !ThreadedDrawing::IsInstalled())
+			Debug::Log("[FrameProfiler] Cannot compare threaded drawing: it is not installed.\n");
+
 		FrameProfilerImpl::CompareFastSprites = compareFastSprites && FastBlitters::IsInstalled();
 
 		if (compareFastSprites && !FastBlitters::IsInstalled())

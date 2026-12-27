@@ -46,7 +46,7 @@ namespace FastBlittersImpl
 
 		// Rows follow each other, so the distance to the previous one tells where the next ones will be.
 		// A wrong guess only wastes the prefetch.
-		static const WORD* previousRow = nullptr;
+		static thread_local const WORD* previousRow = nullptr;
 		const int pitch = reinterpret_cast<int>(dest) - reinterpret_cast<int>(previousRow);
 		previousRow = dest;
 

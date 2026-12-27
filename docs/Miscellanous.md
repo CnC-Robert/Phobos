@@ -33,7 +33,8 @@ This page describes every change in Phobos that wasn't categorized into a proper
   - Paused frames, frames longer than a second and frames without window focus are not recorded.
 - `FrameProfiler.CompareFastSprites` turns [fast sprite drawing](User-Interface.md#fast-sprite-drawing) on and off every second, so that both versions can be compared within the same battle. The `fast_sprites` column of both files tells which one was active. It requires `FastSpriteDrawing=true`.
 - `FrameProfiler.CompareFastOreSparkles` does the same for [fast ore sparkles](User-Interface.md#fast-ore-sparkles), using the `fast_ore_sparkles` column. It requires `FastOreSparkles=true`.
-- `FrameProfiler.SyncCheck` adds checksums of all technos, bullets, houses, teams, factories and the random number generator for every frame. Two runs of the same match with the same random seed must give identical values, otherwise a change would cause desyncs in multiplayer.
+- `FrameProfiler.CompareThreadedDrawing` does the same for [threaded drawing](User-Interface.md#threaded-drawing), using the `threaded_drawing` column. It requires `ThreadedDrawing=true`. With threaded drawing the time of the sprites themselves is spent on other processor cores. The recording only shows what the game itself still has to do and, in `threaded_wait_ms`, how long it waited for them.
+- `FrameProfiler.SyncCheck` adds checksums of all technos, bullets, houses, teams, factories and the random number generator for every frame. Two runs of the same match with the same random seed must give identical values, otherwise a change would cause desyncs in multiplayer. It also adds a checksum of the tactical view. To make that comparable, the overlay and the ore sparkles, which follow the clock, are not shown.
 
 In `RA2MD.INI`:
 ```ini
@@ -41,6 +42,7 @@ In `RA2MD.INI`:
 FrameProfiler=false                         ; boolean
 FrameProfiler.CompareFastSprites=false      ; boolean
 FrameProfiler.CompareFastOreSparkles=false  ; boolean
+FrameProfiler.CompareThreadedDrawing=false  ; boolean
 FrameProfiler.SyncCheck=false               ; boolean
 ```
 
