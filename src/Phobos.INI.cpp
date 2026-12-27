@@ -8,6 +8,8 @@
 #include <Utilities/Macro.h>
 
 #include "Misc/BlittersFix.h"
+#include "Misc/FastBlitters.h"
+#include "Misc/FrameProfiler.h"
 
 bool Phobos::UI::DisableEmptySpawnPositions = false;
 bool Phobos::UI::ExtendedToolTips = false;
@@ -128,6 +130,12 @@ DEFINE_HOOK(0x5FACDF, OptionsClass_LoadSettings_LoadPhobosSettings, 0x5)
 	Phobos::Config::SuperWeaponSidebar_RequiredSignificance = CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "SuperWeaponSidebar.RequiredSignificance", 0);
 	Phobos::Config::ShowGameTime = CCINIClass::INI_RA2MD.ReadBool(phobosSection, "ShowGameTime", false);
 	Phobos::Config::ShowGameTime_BoardOpacity = CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "ShowGameTime.BoardOpacity", 40);
+
+	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FastSpriteDrawing", true))
+		FastBlitters::Install();
+
+	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler", false))
+		FrameProfiler::Install(CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler.CompareFastSprites", false));
 
 	// Custom game speeds, 6 - i so that GS6 is index 0, just like in the engine
 	Phobos::Config::CampaignDefaultGameSpeed = 6 - CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "CampaignDefaultGameSpeed", 4);

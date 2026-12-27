@@ -553,6 +553,16 @@ HideLaserTrailEffects=false  ; boolean
 HideShakeEffects=false       ; boolean
 ```
 
+### Fast sprite drawing
+
+- Units, buildings and other sprites are drawn by a faster routine that produces the same image. It can be turned off with `FastSpriteDrawing=false`, for example to compare.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+FastSpriteDrawing=true  ; boolean
+```
+
 ### Visual indication of income from grinders and refineries
 
 - `DisplayIncome` can be set to display the amount of credits acquired when a building is grinding units / receiving ore dump from harvesters or slaves.
