@@ -69,6 +69,7 @@ namespace ThreadedDrawingImpl
 	unsigned int QueueStart = 0;
 
 	std::atomic<bool> Active = false; // inside TacticalClass::Draw
+	std::atomic<DWORD> GameThread = 0; // the only one that may use the queue
 	std::atomic<int> Sleeping = 0;
 	HANDLE WakeUp = nullptr;
 	int Threads = 0;
@@ -231,6 +232,13 @@ namespace ThreadedDrawingImpl
 				idle = 0;
 			}
 		}
+	}
+
+	// The game redraws the mouse cursor on a thread of its own, with the same functions as everything else.
+	// It only touches the screen and the cursor's own surfaces, so it neither has to wait nor to be recorded.
+	bool IsGameThread()
+	{
+		return GetCurrentThreadId() == GameThread.load(std::memory_order_relaxed);
 	}
 
 	bool IsPending()
@@ -425,6 +433,9 @@ namespace ThreadedDrawingImpl
 
 	bool __fastcall RecordCompressed(const Registers& game)
 	{
+		if (!IsGameThread())
+			return false;
+
 		const auto pBlitter = game.Stack<void*>(0x90);
 		const int length = game.Stack<int>(0x74);
 		const bool hasDepthShape = game.Stack<void*>(0xA4) != nullptr;
@@ -466,6 +477,9 @@ namespace ThreadedDrawingImpl
 
 	bool __fastcall RecordPlain(const Registers& game)
 	{
+		if (!IsGameThread())
+			return false;
+
 		const auto pBlitter = game.Stack<void*>(0x70);
 		const int sourcePitch = game.Stack<int>(0x74);
 		const int length = game.Stack<int>(0x54);
@@ -607,6 +621,7 @@ namespace ThreadedDrawingImpl
 
 	void __fastcall EnterTactical()
 	{
+		GameThread = GetCurrentThreadId();
 		Active = Enabled;
 	}
 
@@ -661,11 +676,30 @@ namespace ThreadedDrawingImpl
 
 	bool __fastcall CopySurface(Surface* pTarget, DWORD edx, RectangleStruct* pArea, Surface* pSource, RectangleStruct* pSourceArea, bool unknown1, bool unknown2)
 	{
+		if (!IsGameThread())
+			return OriginalCopy(pTarget, edx, pArea, pSource, pSourceArea, unknown1, unknown2);
+
 		const bool isTerrain = pArea == &DSurface::ViewBounds && pSourceArea == pArea && pTarget != pSource && Active.load(std::memory_order_relaxed);
 		const bool isScreen = IsScreenInMemory && pTarget == DSurface::Primary && pSource == DSurface::Composite && pArea && pSourceArea;
 
-		if ((isTerrain || isScreen) && RecordCopy(pTarget, *pArea, pSource, *pSourceArea))
+		if (isTerrain && RecordCopy(pTarget, *pArea, pSource, *pSourceArea))
 			return true;
+
+		if (isScreen)
+		{
+			// The mouse thread locks the screen as well, and a surface can not be locked by two threads at once.
+			const auto mouseMutex = *reinterpret_cast<const HANDLE*>(0xB78168);
+			const auto wait = mouseMutex ? WaitForSingleObject(mouseMutex, 10) : WAIT_FAILED;
+
+			if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED)
+			{
+				const bool copied = RecordCopy(pTarget, *pArea, pSource, *pSourceArea);
+				ReleaseMutex(mouseMutex);
+
+				if (copied)
+					return true;
+			}
+		}
 
 		if (IsInUse(pTarget) || IsInUse(pSource))
 			Finish();
@@ -688,7 +722,7 @@ namespace ThreadedDrawingImpl
 
 		static DWORD __fastcall Replacement(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
-			if (IsPending() && !(lock && SpriteCalls > 0))
+			if (IsPending() && IsGameThread() && !(lock && SpriteCalls > 0))
 			{
 				bool inUse = IsInUse(reinterpret_cast<const Surface*>(ecx));
 
@@ -723,6 +757,9 @@ namespace ThreadedDrawingImpl
 
 		static DWORD __fastcall Sprite(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
+			if (!IsGameThread())
+				return Original(ecx, edx, args...);
+
 			++SpriteCalls;
 			const auto result = Original(ecx, edx, args...);
 			--SpriteCalls;
@@ -731,6 +768,9 @@ namespace ThreadedDrawingImpl
 
 		static DWORD __fastcall TemporarySprite(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
+			if (!IsGameThread())
+				return Original(ecx, edx, args...);
+
 			SourceIsTemporary = true;
 			const auto result = Sprite(ecx, edx, args...);
 			SourceIsTemporary = false;
@@ -739,7 +779,9 @@ namespace ThreadedDrawingImpl
 
 		static DWORD __fastcall AfterFinish(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
-			Finish();
+			if (IsGameThread())
+				Finish();
+
 			return Original(ecx, edx, args...);
 		}
 

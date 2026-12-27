@@ -100,6 +100,7 @@ namespace FrameProfilerImpl
 	Category Active = Category::Other;
 	unsigned __int64 LastStamp = 0;
 	bool FrameStarted = false;
+	DWORD GameThread = 0;
 
 	unsigned __int64 FirstStamp = 0;
 	LARGE_INTEGER FirstCounter {};
@@ -446,6 +447,8 @@ namespace FrameProfilerImpl
 
 	void BeginFrame()
 	{
+		GameThread = GetCurrentThreadId();
+
 		if (FrameStarted)
 		{
 			Switch(Category::Other);
@@ -542,6 +545,9 @@ namespace FrameProfilerImpl
 		template<Category category, Counter counter, bool rle>
 		static DWORD __fastcall Sprite(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
+			if (GetCurrentThreadId() != GameThread) // the game draws the mouse cursor on another one
+				return Call(ecx, edx, args...);
+
 			Count(counter);
 			const DWORD arguments[] { args... };
 			const auto clip = *reinterpret_cast<const RectangleStruct*>(edx);
