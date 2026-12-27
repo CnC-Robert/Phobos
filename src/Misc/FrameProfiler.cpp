@@ -1,5 +1,6 @@
 #include "FrameProfiler.h"
 #include "FastBlitters.h"
+#include "FastOreSparkles.h"
 
 #include <Drawing.h>
 #include <Surface.h>
@@ -30,6 +31,7 @@ namespace FrameProfilerImpl
 		VoxelBuild, // rasterizing voxels that were not in the voxel cache
 		MapCopy,    // copy of the finished ground image to the frame, done in full for every frame
 		Lines,      // lasers, electric bolts, trails, radiation beams, spotlights
+		OreSparkles, // sparkling ore and water, which checks every visible cell
 		EffectsSetup,  // rest of the tactical view, by the part of the frame it runs in: before the first pass
 		EffectsScroll, // first pass, which moves the ground image when the view scrolls
 		EffectsGround, // second pass, without the ground itself and the map copy. Includes the sidebar when spectating
@@ -60,7 +62,7 @@ namespace FrameProfilerImpl
 	constexpr const char* CategoryColumns[] =
 	{
 		"other_ms", "logic_ms", "ground_ms", "objects_ms", "sprite_pixels_ms", "voxel_pixels_ms",
-		"voxel_build_ms", "map_copy_ms", "lines_ms", "effects_setup_ms", "effects_scroll_ms", "effects_ground_ms", "effects_ms",
+		"voxel_build_ms", "map_copy_ms", "lines_ms", "ore_sparkles_ms", "effects_setup_ms", "effects_scroll_ms", "effects_ground_ms", "effects_ms",
 		"sidebar_ms", "interface_ms", "present_ms", "wait_ms", "profiler_ms"
 	};
 	static_assert(std::size(CategoryColumns) == CategoryCount);
@@ -83,7 +85,7 @@ namespace FrameProfilerImpl
 
 	constexpr DWORD ReportInterval = 1000; // ms
 	constexpr double LongestFrame = 1000.0; // ms, anything longer is a dialog or a loading pause
-	constexpr size_t LineCount = 14;
+	constexpr size_t LineCount = 16;
 
 	Totals CurrentFrame;
 	Totals Window;
@@ -101,6 +103,8 @@ namespace FrameProfilerImpl
 	wchar_t Lines[LineCount][64] {};
 	bool HasReport = false;
 	bool CompareFastSprites = false;
+	bool CompareFastOreSparkles = false;
+	unsigned int Reports = 0;
 
 	void Switch(Category category)
 	{
@@ -164,14 +168,15 @@ namespace FrameProfilerImpl
 			fprintf(Output, ",%.3f", time / ticksPerMs);
 
 		const auto& counts = CurrentFrame.Counts;
-		fprintf(Output, ",%u,%u,%u,%u,%u,%d,%d\n",
+		fprintf(Output, ",%u,%u,%u,%u,%u,%d,%d,%d\n",
 			counts[static_cast<size_t>(Counter::Draws)],
 			counts[static_cast<size_t>(Counter::Sprites)],
 			counts[static_cast<size_t>(Counter::Voxels)],
 			counts[static_cast<size_t>(Counter::VoxelBuilds)],
 			counts[static_cast<size_t>(Counter::CacheFlushes)],
 			TechnoClass::Array.Count,
-			FastBlitters::IsEnabled());
+			FastBlitters::IsEnabled(),
+			FastOreSparkles::IsEnabled());
 	}
 
 	void BuildReport(double ticksPerMs)
@@ -193,6 +198,7 @@ namespace FrameProfilerImpl
 		print(L"Voxel build %.2f (%.1f built, %u flushes)", time(Category::VoxelBuild), count(Counter::VoxelBuilds),
 			Window.Counts[static_cast<size_t>(Counter::CacheFlushes)]);
 		print(L"Map copy %.2f", time(Category::MapCopy));
+		print(L"Ore sparkles %.2f", time(Category::OreSparkles));
 		print(L"Effects %.2f, lines %.2f", time(Category::EffectsSetup) + time(Category::EffectsScroll)
 			+ time(Category::EffectsGround) + time(Category::Effects), time(Category::Lines));
 		print(L"Sidebar %.2f, interface %.2f", time(Category::Sidebar), time(Category::Interface));
@@ -200,6 +206,7 @@ namespace FrameProfilerImpl
 		print(L"Waiting %.2f", time(Category::Wait));
 		print(L"Other %.2f", time(Category::Other) + time(Category::Profiler));
 		print(CompareFastSprites ? L"Fast sprites %ls (comparing)" : L"Fast sprites %ls", FastBlitters::IsEnabled() ? L"on" : L"off");
+		print(CompareFastOreSparkles ? L"Fast ore sparkles %ls (comparing)" : L"Fast ore sparkles %ls", FastOreSparkles::IsEnabled() ? L"on" : L"off");
 		HasReport = true;
 	}
 
@@ -340,6 +347,10 @@ namespace FrameProfilerImpl
 				// Only between two reports, so that each one covers a single version.
 				if (CompareFastSprites)
 					FastBlitters::SetEnabled(!FastBlitters::IsEnabled());
+
+				// At half the rate if both are compared, so that all four combinations occur.
+				if (CompareFastOreSparkles && (!CompareFastSprites || ++Reports % 2 == 0))
+					FastOreSparkles::SetEnabled(!FastOreSparkles::IsEnabled());
 			}
 		}
 
@@ -399,7 +410,7 @@ namespace FrameProfilerImpl
 		SpriteRLE, SpritePlain, VoxelCached, VoxelFresh,
 		VoxelObject, VoxelShadow, VoxelAnim, VoxelAnimShadow, VoxelBullet,
 		FlushObject, FlushShadow, Present,
-		Spotlights, Lasers, Bolts, Trails, Beams,
+		Spotlights, Lasers, Bolts, Trails, Beams, OreSparkles,
 		Count
 	};
 
@@ -581,6 +592,7 @@ namespace FrameProfilerImpl
 			Timed<Site::Bolts, 0, Category::Lines>(0x6D466E),
 			Timed<Site::Trails, 0, Category::Lines>(0x6D4673),
 			Timed<Site::Beams, 0, Category::Lines>(0x6D4678),
+			Timed<Site::OreSparkles, 2, Category::OreSparkles>(0x6D492B),
 
 			// Row by row pixel loops
 			Sprite<Site::SpriteRLE, true, Category::SpritePixels, Counter::Sprites>(0x4AF1BF),
@@ -656,7 +668,7 @@ namespace FrameProfilerImpl
 			fprintf(Output, "frame,total_ms");
 			for (const auto column : CategoryColumns)
 				fprintf(Output, ",%s", column);
-			fprintf(Output, ",draws,sprites,voxels,voxel_builds,cache_flushes,technos,fast_sprites\n");
+			fprintf(Output, ",draws,sprites,voxels,voxel_builds,cache_flushes,technos,fast_sprites,fast_ore_sparkles\n");
 			Debug::Log("[FrameProfiler] Started, writing to %s.\n", path);
 
 			strcpy_s(strrchr(path, '.'), 16, "-sprites.csv");
@@ -672,7 +684,7 @@ namespace FrameProfilerImpl
 	}
 }
 
-void FrameProfiler::Install(bool compareFastSprites)
+void FrameProfiler::Install(bool compareFastSprites, bool compareFastOreSparkles)
 {
 	static bool installed = false;
 
@@ -683,6 +695,11 @@ void FrameProfiler::Install(bool compareFastSprites)
 
 		if (compareFastSprites && !FastBlitters::IsInstalled())
 			Debug::Log("[FrameProfiler] Cannot compare fast sprites: they are not installed.\n");
+
+		FrameProfilerImpl::CompareFastOreSparkles = compareFastOreSparkles && FastOreSparkles::IsInstalled();
+
+		if (compareFastOreSparkles && !FastOreSparkles::IsInstalled())
+			Debug::Log("[FrameProfiler] Cannot compare fast ore sparkles: they are not installed.\n");
 
 		FrameProfilerImpl::Install();
 	}

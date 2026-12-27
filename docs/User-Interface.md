@@ -553,6 +553,16 @@ HideLaserTrailEffects=false  ; boolean
 HideShakeEffects=false       ; boolean
 ```
 
+### Fast ore sparkles
+
+- The game checks every visible cell in every frame for sparkling ore or water. Cells with neither are now skipped faster. The sparkles look the same. It can be turned off with `FastOreSparkles=false`, for example to compare.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+FastOreSparkles=true  ; boolean
+```
+
 ### Fast sprite drawing
 
 - Units, buildings and other sprites are drawn by a faster routine that produces the same image. It can be turned off with `FastSpriteDrawing=false`, for example to compare.

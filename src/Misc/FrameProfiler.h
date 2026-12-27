@@ -4,6 +4,6 @@ class FrameProfiler
 {
 public:
 	// Redirects the measured call sites. Until this is called the game code is untouched.
-	// With compareFastSprites, the faster sprite routines are turned on and off every second to measure their effect.
-	static void Install(bool compareFastSprites);
+	// The comparisons turn a faster routine on and off every second to measure its effect.
+	static void Install(bool compareFastSprites, bool compareFastOreSparkles);
 };
