@@ -500,23 +500,28 @@ namespace ThreadedDrawingImpl
 		return true;
 	}
 
-	// Copies the terrain, which the game keeps on a surface of its own, to where everything else is drawn on top.
-	// This is the first thing that happens, so each band gets it before its sprites.
-	bool RecordTerrain(Surface* pTarget, Surface* pSource, const RectangleStruct& area)
+	// Copies one picture to another of the same size, such as the terrain, which the game keeps on a surface of its own,
+	// to where everything else is drawn on top.
+	bool RecordCopy(Surface* pTarget, const RectangleStruct& area, Surface* pSource, const RectangleStruct& sourceArea)
 	{
-		if (!Enabled || !Active.load(std::memory_order_relaxed) || (!Started && !Start())
+		auto isInside = [](Surface* pSurface, const RectangleStruct& part)
+		{
+			return part.X >= 0 && part.Y >= 0 && part.Width > 0 && part.Height > 0
+				&& part.X + part.Width <= pSurface->GetWidth() && part.Y + part.Height <= pSurface->GetHeight();
+		};
+
+		if (!Enabled || (!Started && !Start())
 			|| *reinterpret_cast<const DWORD*>(pTarget) != 0x7E85D4 || *reinterpret_cast<const DWORD*>(pSource) != 0x7E85D4 // DSurface
 			|| pTarget->GetBytesPerPixel() != 2 || pSource->GetBytesPerPixel() != 2
-			|| area.X < 0 || area.Y < 0 || area.Width <= 0 || area.Height <= 0
-			|| area.X + area.Width > std::min(pTarget->GetWidth(), pSource->GetWidth())
-			|| area.Y + area.Height > std::min(pTarget->GetHeight(), pSource->GetHeight()))
+			|| area.Width != sourceArea.Width || area.Height != sourceArea.Height
+			|| !isInside(pTarget, area) || !isInside(pSource, sourceArea))
 		{
 			return false;
 		}
 
 		Finish();
 		const auto target = static_cast<byte*>(pTarget->Lock(area.X, area.Y));
-		const auto source = target ? static_cast<const byte*>(pSource->Lock(area.X, area.Y)) : nullptr;
+		const auto source = target ? static_cast<const byte*>(pSource->Lock(sourceArea.X, sourceArea.Y)) : nullptr;
 
 		if (source)
 		{
@@ -532,6 +537,10 @@ namespace ThreadedDrawingImpl
 			job.Top = area.Y;
 			job.Bottom = area.Y + area.Height;
 			AddJob(job);
+
+			if (pTarget == DSurface::Primary)
+				Finish(); // it goes to the screen once it is unlocked
+
 			pSource->Unlock();
 		}
 
@@ -540,6 +549,7 @@ namespace ThreadedDrawingImpl
 
 		return source != nullptr;
 	}
+
 
 	// ---- Code that replaces parts of the game's functions ----
 
@@ -631,9 +641,15 @@ namespace ThreadedDrawingImpl
 	using CopyFromPart = bool(__fastcall*)(Surface*, DWORD, RectangleStruct*, Surface*, RectangleStruct*, bool, bool);
 	CopyFromPart OriginalCopy = nullptr;
 
+	// With cnc-ddraw the screen is ordinary memory, which any thread can write to. Otherwise it may be on the graphics card.
+	bool IsScreenInMemory = false;
+
 	bool __fastcall CopySurface(Surface* pTarget, DWORD edx, RectangleStruct* pArea, Surface* pSource, RectangleStruct* pSourceArea, bool unknown1, bool unknown2)
 	{
-		if (pArea == &DSurface::ViewBounds && pSourceArea == pArea && pTarget != pSource && RecordTerrain(pTarget, pSource, *pArea))
+		const bool isTerrain = pArea == &DSurface::ViewBounds && pSourceArea == pArea && pTarget != pSource && Active.load(std::memory_order_relaxed);
+		const bool isScreen = IsScreenInMemory && pTarget == DSurface::Primary && pSource == DSurface::Composite && pArea && pSourceArea;
+
+		if ((isTerrain || isScreen) && RecordCopy(pTarget, *pArea, pSource, *pSourceArea))
 			return true;
 
 		Finish();
@@ -770,6 +786,9 @@ void ThreadedDrawing::Install(int threads)
 	// These throw away the cached voxel pictures when the cache is full.
 	CallSite<0x706AE0, 0>::Install(&CallSite<0x706AE0, 0>::AfterFinish);
 	CallSite<0x706E38, 0>::Install(&CallSite<0x706E38, 0>::AfterFinish);
+
+	const auto wrapper = GetModuleHandleA("ddraw.dll");
+	IsScreenInMemory = wrapper && GetProcAddress(wrapper, "GameHandlesClose") && GetProcAddress(wrapper, "pvBmpBits");
 
 	// DSurface: copies and fills go through DirectDraw, all else through Lock.
 	OriginalCopy = *reinterpret_cast<const CopyFromPart*>(0x7E85D4 + 4 * 2);
