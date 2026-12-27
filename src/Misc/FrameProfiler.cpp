@@ -29,8 +29,13 @@ namespace FrameProfilerImpl
 		VoxelPixels,
 		VoxelBuild, // rasterizing voxels that were not in the voxel cache
 		MapCopy,    // copy of the finished ground image to the frame, done in full for every frame
-		Effects,    // rest of the tactical view: lasers, bolts, lines, timers, spectator zoom
-		Interface,  // rest of the screen: sidebar, messages, tooltips
+		Lines,      // lasers, electric bolts, trails, radiation beams, spotlights
+		EffectsSetup,  // rest of the tactical view, by the part of the frame it runs in: before the first pass
+		EffectsScroll, // first pass, which moves the ground image when the view scrolls
+		EffectsGround, // second pass, without the ground itself and the map copy. Includes the sidebar when spectating
+		Effects,       // third pass: everything else drawn over the objects, such as selections and timers
+		Sidebar,    // sidebar, radar and top bar
+		Interface,  // rest of the screen: messages, tooltips
 		Present,    // copy to the primary surface, including any wait in the DirectDraw wrapper
 		Wait,       // frame limiter, including the extra redraws done while waiting
 		Profiler,   // drawing the overlay
@@ -55,7 +60,8 @@ namespace FrameProfilerImpl
 	constexpr const char* CategoryColumns[] =
 	{
 		"other_ms", "logic_ms", "ground_ms", "objects_ms", "sprite_pixels_ms", "voxel_pixels_ms",
-		"voxel_build_ms", "map_copy_ms", "effects_ms", "interface_ms", "present_ms", "wait_ms", "profiler_ms"
+		"voxel_build_ms", "map_copy_ms", "lines_ms", "effects_setup_ms", "effects_scroll_ms", "effects_ground_ms", "effects_ms",
+		"sidebar_ms", "interface_ms", "present_ms", "wait_ms", "profiler_ms"
 	};
 	static_assert(std::size(CategoryColumns) == CategoryCount);
 
@@ -77,7 +83,7 @@ namespace FrameProfilerImpl
 
 	constexpr DWORD ReportInterval = 1000; // ms
 	constexpr double LongestFrame = 1000.0; // ms, anything longer is a dialog or a loading pause
-	constexpr size_t LineCount = 13;
+	constexpr size_t LineCount = 14;
 
 	Totals CurrentFrame;
 	Totals Window;
@@ -127,6 +133,11 @@ namespace FrameProfilerImpl
 		Category Previous;
 		bool Entered;
 	};
+
+	bool InTacticalView()
+	{
+		return Active >= Category::EffectsSetup && Active <= Category::Effects;
+	}
 
 	void Count(Counter counter)
 	{
@@ -182,7 +193,9 @@ namespace FrameProfilerImpl
 		print(L"Voxel build %.2f (%.1f built, %u flushes)", time(Category::VoxelBuild), count(Counter::VoxelBuilds),
 			Window.Counts[static_cast<size_t>(Counter::CacheFlushes)]);
 		print(L"Map copy %.2f", time(Category::MapCopy));
-		print(L"Effects %.2f, interface %.2f", time(Category::Effects), time(Category::Interface));
+		print(L"Effects %.2f, lines %.2f", time(Category::EffectsSetup) + time(Category::EffectsScroll)
+			+ time(Category::EffectsGround) + time(Category::Effects), time(Category::Lines));
+		print(L"Sidebar %.2f, interface %.2f", time(Category::Sidebar), time(Category::Interface));
 		print(L"Present %.2f", time(Category::Present));
 		print(L"Waiting %.2f", time(Category::Wait));
 		print(L"Other %.2f", time(Category::Other) + time(Category::Profiler));
@@ -386,6 +399,7 @@ namespace FrameProfilerImpl
 		SpriteRLE, SpritePlain, VoxelCached, VoxelFresh,
 		VoxelObject, VoxelShadow, VoxelAnim, VoxelAnimShadow, VoxelBullet,
 		FlushObject, FlushShadow, Present,
+		Spotlights, Lasers, Bolts, Trails, Beams,
 		Count
 	};
 
@@ -455,22 +469,19 @@ namespace FrameProfilerImpl
 			const auto result = Call(ecx, edx, args...);
 
 			if (Active == Category::Other)
-				Switch(Category::Effects);
+				Switch(Category::EffectsSetup);
 
 			TacticalPhases = 0;
 			return result;
 		}
 
 		// First call in TacticalClass::Render, which runs three times per frame: scrolling, ground and objects.
-		// The second pass updates the ground where needed, which is measured separately, and then copies all of it.
 		static DWORD __fastcall TacticalPhase(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
 			++TacticalPhases;
 
-			if (TacticalPhases == 2 && Active == Category::Effects)
-				Switch(Category::MapCopy);
-			else if (TacticalPhases == 3 && Active == Category::MapCopy)
-				Switch(Category::Effects);
+			if (InTacticalView())
+				Switch(TacticalPhases == 1 ? Category::EffectsScroll : TacticalPhases == 2 ? Category::EffectsGround : Category::Effects);
 
 			return Call(ecx, edx, args...);
 		}
@@ -479,7 +490,7 @@ namespace FrameProfilerImpl
 		{
 			Count(Counter::Draws);
 
-			if (Active == Category::Effects || Active == Category::MapCopy)
+			if (InTacticalView())
 				Switch(Category::Interface);
 
 			const auto result = Call(ecx, edx, args...);
@@ -521,6 +532,26 @@ namespace FrameProfilerImpl
 		return { site, address, reinterpret_cast<void*>(&Thunk<site, rle ? 13 : 10>::template Sprite<category, counter, rle>) };
 	}
 
+	// ---- Virtual calls, which are too short to redirect without the instructions before them ----
+
+	constexpr DWORD MapCopyAddress = 0x6D45D3;
+	constexpr byte MapCopyCode[] = { 0x68, 0xA0, 0x6F, 0x88, 0x00, 0xFF, 0x52, 0x08 }; // push offset ViewBounds; call [edx+8]
+	constexpr DWORD SidebarAddress = 0x4F44FD;
+	constexpr byte SidebarCode[] = { 0x8B, 0x16, 0x50, 0x8B, 0xCE, 0xFF, 0x52, 0x40 }; // mov edx, [esi]; push eax; mov ecx, esi; call [edx+40h]
+
+	bool __fastcall CopyMap(Surface* pThis, void*, Surface* pSource, RectangleStruct* pSourceRect, bool unknown1, bool unknown2)
+	{
+		const Scope scope(Category::MapCopy);
+		return pThis->CopyFromPart(&DSurface::ViewBounds, pSource, pSourceRect, unknown1, unknown2);
+	}
+
+	DWORD __fastcall DrawSidebar(void* pThis, void*, DWORD redraw)
+	{
+		using Function = DWORD(__thiscall*)(void*, DWORD);
+		const Scope scope(Category::Sidebar);
+		return (*static_cast<Function**>(pThis))[0x40 / 4](pThis, redraw);
+	}
+
 	void Install()
 	{
 		const Redirect redirects[] =
@@ -545,6 +576,11 @@ namespace FrameProfilerImpl
 			Timed<Site::Ground5, 3, Category::Ground>(0x6D44E5),
 			Timed<Site::Buildings, 3, Category::Objects>(0x6D44F7),
 			Timed<Site::Layers, 1, Category::Objects>(0x6D465F),
+			Timed<Site::Spotlights, 0, Category::Lines>(0x6D4664),
+			Timed<Site::Lasers, 0, Category::Lines>(0x6D4669),
+			Timed<Site::Bolts, 0, Category::Lines>(0x6D466E),
+			Timed<Site::Trails, 0, Category::Lines>(0x6D4673),
+			Timed<Site::Beams, 0, Category::Lines>(0x6D4678),
 
 			// Row by row pixel loops
 			Sprite<Site::SpriteRLE, true, Category::SpritePixels, Counter::Sprites>(0x4AF1BF),
@@ -578,6 +614,13 @@ namespace FrameProfilerImpl
 			}
 		}
 
+		if (memcmp(reinterpret_cast<const void*>(MapCopyAddress), MapCopyCode, sizeof(MapCopyCode)) != 0
+			|| memcmp(reinterpret_cast<const void*>(SidebarAddress), SidebarCode, sizeof(SidebarCode)) != 0)
+		{
+			Debug::Log("[FrameProfiler] Not started: the map copy or sidebar call is already replaced.\n");
+			conflict = true;
+		}
+
 		if (conflict)
 			return;
 
@@ -591,6 +634,11 @@ namespace FrameProfilerImpl
 			Originals[static_cast<size_t>(redirect.Index)] = redirect.Address + 5 + *reinterpret_cast<const DWORD*>(redirect.Address + 1);
 			Patch::Apply_CALL(redirect.Address, redirect.Target);
 		}
+
+		Patch::Apply_CALL(MapCopyAddress, &CopyMap);
+		Patch::Apply_TYPED<byte>(MapCopyAddress + 5, { 0x90, 0x90, 0x90 });
+		Patch::Apply_TYPED<byte>(SidebarAddress, { 0x50, 0x8B, 0xCE }); // push eax; mov ecx, esi
+		Patch::Apply_CALL(SidebarAddress + 3, &DrawSidebar);
 
 		SYSTEMTIME time;
 		GetLocalTime(&time);
