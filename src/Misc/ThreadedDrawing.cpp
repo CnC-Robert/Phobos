@@ -25,7 +25,7 @@ namespace ThreadedDrawingImpl
 	// Everything that the game's row loops at 0x437D9D and 0x437889 keep track of.
 	struct Job
 	{
-		void* Blitter;
+		void* Blitter;       // nullptr to copy whole rows
 		void* Function;
 		byte* Target;
 		const byte* Source;
@@ -83,6 +83,7 @@ namespace ThreadedDrawingImpl
 	int CopiesEnd = 0;
 
 	Surface* Target = nullptr;
+	Surface* CopiedSurface = nullptr;
 
 	// ---- Drawing ----
 
@@ -92,6 +93,16 @@ namespace ThreadedDrawingImpl
 		using CompressedTinted = void(__thiscall*)(void*, byte*, const byte*, int, int, int, WORD*, WORD*, int, int, const char*, DWORD);
 		using Plain = void(__thiscall*)(void*, byte*, const byte*, int, int, WORD*, WORD*, int, int);
 		using PlainTinted = void(__thiscall*)(void*, byte*, const byte*, int, int, WORD*, WORD*, int, int, DWORD);
+
+		bottom = std::min(bottom, job.Bottom);
+
+		if (!job.Blitter)
+		{
+			for (int y = std::max(top, job.Top); y < bottom; ++y)
+				memcpy(job.Target + (y - job.Top) * job.TargetPitch, job.Source + (y - job.Top) * job.SourcePitch, job.Length);
+
+			return;
+		}
 
 		const auto pDepthBuffer = ZBuffer::Instance;
 		const auto pLightBuffer = ABuffer::Instance;
@@ -104,8 +115,6 @@ namespace ThreadedDrawingImpl
 		int depth = job.Depth;
 		int slopeError = job.SlopeError;
 		int warp = job.Warp;
-
-		bottom = std::min(bottom, job.Bottom);
 
 		for (int y = job.Top; y < bottom; ++y)
 		{
@@ -249,6 +258,7 @@ namespace ThreadedDrawingImpl
 
 		QueueStart = QueueEnd;
 		CopiesEnd = 0;
+		CopiedSurface = nullptr;
 		ThreadedDrawing::Statistics.WaitTime += __rdtsc() - start;
 	}
 
@@ -319,7 +329,7 @@ namespace ThreadedDrawingImpl
 	// Whether the recorded sprites need this surface. Their sources never change while the game is drawing.
 	bool IsInUse(const Surface* pSurface)
 	{
-		return pSurface == Target
+		return pSurface == Target || pSurface == CopiedSurface
 			|| (ZBuffer::Instance && pSurface == ZBuffer::Instance->Surface)
 			|| (ABuffer::Instance && pSurface == ABuffer::Instance->Surface);
 	}
@@ -490,6 +500,47 @@ namespace ThreadedDrawingImpl
 		return true;
 	}
 
+	// Copies the terrain, which the game keeps on a surface of its own, to where everything else is drawn on top.
+	// This is the first thing that happens, so each band gets it before its sprites.
+	bool RecordTerrain(Surface* pTarget, Surface* pSource, const RectangleStruct& area)
+	{
+		if (!Enabled || !Active.load(std::memory_order_relaxed) || (!Started && !Start())
+			|| *reinterpret_cast<const DWORD*>(pTarget) != 0x7E85D4 || *reinterpret_cast<const DWORD*>(pSource) != 0x7E85D4 // DSurface
+			|| pTarget->GetBytesPerPixel() != 2 || pSource->GetBytesPerPixel() != 2
+			|| area.X < 0 || area.Y < 0 || area.Width <= 0 || area.Height <= 0
+			|| area.X + area.Width > std::min(pTarget->GetWidth(), pSource->GetWidth())
+			|| area.Y + area.Height > std::min(pTarget->GetHeight(), pSource->GetHeight()))
+		{
+			return false;
+		}
+
+		Finish();
+		const auto target = static_cast<byte*>(pTarget->Lock(area.X, area.Y));
+		const auto source = target ? static_cast<const byte*>(pSource->Lock(area.X, area.Y)) : nullptr;
+
+		if (source)
+		{
+			Target = pTarget;
+			CopiedSurface = pSource;
+			auto& job = Queue[QueueEnd % QueueSize];
+			job.Blitter = nullptr;
+			job.Target = target;
+			job.TargetPitch = pTarget->GetPitch();
+			job.Source = source;
+			job.SourcePitch = pSource->GetPitch();
+			job.Length = area.Width * 2;
+			job.Top = area.Y;
+			job.Bottom = area.Y + area.Height;
+			AddJob(job);
+			pSource->Unlock();
+		}
+
+		if (target)
+			pTarget->Unlock();
+
+		return source != nullptr;
+	}
+
 	// ---- Code that replaces parts of the game's functions ----
 
 	// BSurface_DrawSHPFrame, once everything is known: eax = rows
@@ -576,6 +627,18 @@ namespace ThreadedDrawingImpl
 	}
 
 	// ---- Everything else that touches the picture, depth or light has to wait ----
+
+	using CopyFromPart = bool(__fastcall*)(Surface*, DWORD, RectangleStruct*, Surface*, RectangleStruct*, bool, bool);
+	CopyFromPart OriginalCopy = nullptr;
+
+	bool __fastcall CopySurface(Surface* pTarget, DWORD edx, RectangleStruct* pArea, Surface* pSource, RectangleStruct* pSourceArea, bool unknown1, bool unknown2)
+	{
+		if (pArea == &DSurface::ViewBounds && pSourceArea == pArea && pTarget != pSource && RecordTerrain(pTarget, pSource, *pArea))
+			return true;
+
+		Finish();
+		return OriginalCopy(pTarget, edx, pArea, pSource, pSourceArea, unknown1, unknown2);
+	}
 
 	// Forwards a call unchanged, like the frame profiler does.
 	template<size_t>
@@ -705,7 +768,8 @@ void ThreadedDrawing::Install(int threads)
 	CallSite<0x706E38, 0>::Install(&CallSite<0x706E38, 0>::AfterFinish);
 
 	// DSurface: copies and fills go through DirectDraw, all else through Lock.
-	SurfaceFunction<0x7E85D4, 2, 5>::Install();
+	OriginalCopy = *reinterpret_cast<const CopyFromPart*>(0x7E85D4 + 4 * 2);
+	Patch::Apply_VTABLE(0x7E85D4 + 4 * 2, reinterpret_cast<DWORD>(&CopySurface));
 	SurfaceFunction<0x7E85D4, 3, 7>::Install();
 	SurfaceFunction<0x7E85D4, 4, 3>::Install();
 	SurfaceFunction<0x7E85D4, 5, 2>::Install();
