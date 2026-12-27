@@ -553,6 +553,16 @@ HideLaserTrailEffects=false  ; boolean
 HideShakeEffects=false       ; boolean
 ```
 
+### Fast game logic
+
+- Some frequently used parts of the game logic are replaced by faster code: the height of the ground at a position, sorting objects by their position on the screen and the search for units that AI teams can recruit. The results are exactly the same, so it can be used in multiplayer even if other players do not use it. It can be turned off with `FastGameLogic=false`, for example to compare.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+FastGameLogic=true  ; boolean
+```
+
 ### Fast ore sparkles
 
 - The game checks every visible cell in every frame for sparkling ore or water. Cells with neither are now skipped faster. The sparkles look the same. It can be turned off with `FastOreSparkles=false`, for example to compare.

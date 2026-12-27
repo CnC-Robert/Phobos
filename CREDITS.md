@@ -1064,4 +1064,5 @@ This page lists all the individual contributions to the project by their author.
   - Threaded drawing
   - Fast sprite drawing
   - Fast ore sparkles
+  - Fast game logic
   - Frame profiler
