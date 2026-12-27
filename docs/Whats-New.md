@@ -175,6 +175,10 @@ You can use the migration utility (can be found on [Phobos supplementaries repo]
 - These are new user setting keys added by various features in Phobos. Most of them can be found in either in [user inteface](User-Interface.md) or [miscellaneous](Miscellanous.md) sections. Search functionality can be used to find them quickly if needed.
 ```ini
 [Phobos]
+ThreadedDrawing=true             ; boolean
+ThreadedDrawing.Threads=0        ; integer
+FastSpriteDrawing=true           ; boolean
+FastOreSparkles=true             ; boolean
 CampaignDefaultGameSpeed=4       ; integer
 ShowBriefing=true                ; boolean
 DigitalDisplay.Enable=false      ; boolean
@@ -2024,6 +2028,10 @@ PreserveCSFWhitespace=false      ; boolean
 :open:
 
 #### New:
+- [Threaded drawing](User-Interface.md#threaded-drawing) (by Robert)
+- [Fast sprite drawing](User-Interface.md#fast-sprite-drawing) (by Robert)
+- [Fast ore sparkles](User-Interface.md#fast-ore-sparkles) (by Robert)
+- [Frame profiler](Miscellanous.md#frame-profiler) (by Robert)
 - [Customized transport plane for teams](AI-Scripting-and-Mapping.md#customized-transport-plane-for-teams) (by FlyStar)
 - [Modify ammo on impact](New-or-Enhanced-Logics.md#modify-ammo-on-impact) (by FS-21)
 - [Customize ivan bomb visibility](Fixed-or-Improved-Logics.md#customize-ivan-bomb-visibility) (by NetsuNegi)
