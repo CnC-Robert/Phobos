@@ -33,6 +33,7 @@ This page describes every change in Phobos that wasn't categorized into a proper
   - Paused frames, frames longer than a second and frames without window focus are not recorded.
 - `FrameProfiler.CompareFastSprites` turns [fast sprite drawing](User-Interface.md#fast-sprite-drawing) on and off every second, so that both versions can be compared within the same battle. The `fast_sprites` column of both files tells which one was active. It requires `FastSpriteDrawing=true`.
 - `FrameProfiler.CompareFastOreSparkles` does the same for [fast ore sparkles](User-Interface.md#fast-ore-sparkles), using the `fast_ore_sparkles` column. It requires `FastOreSparkles=true`.
+- `FrameProfiler.SyncCheck` adds checksums of all technos, bullets, houses, teams, factories and the random number generator for every frame. Two runs of the same match with the same random seed must give identical values, otherwise a change would cause desyncs in multiplayer.
 
 In `RA2MD.INI`:
 ```ini
@@ -40,6 +41,7 @@ In `RA2MD.INI`:
 FrameProfiler=false                         ; boolean
 FrameProfiler.CompareFastSprites=false      ; boolean
 FrameProfiler.CompareFastOreSparkles=false  ; boolean
+FrameProfiler.SyncCheck=false               ; boolean
 ```
 
 ### Frame Step In

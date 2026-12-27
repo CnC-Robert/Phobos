@@ -2,9 +2,15 @@
 #include "FastBlitters.h"
 #include "FastOreSparkles.h"
 
+#include <BulletClass.h>
+#include <CRC.h>
 #include <Drawing.h>
+#include <FactoryClass.h>
 #include <Surface.h>
 #include <FootClass.h>
+#include <HouseClass.h>
+#include <ScenarioClass.h>
+#include <TeamClass.h>
 #include <Unsorted.h>
 
 #include <Utilities/Debug.h>
@@ -104,6 +110,7 @@ namespace FrameProfilerImpl
 	bool HasReport = false;
 	bool CompareFastSprites = false;
 	bool CompareFastOreSparkles = false;
+	bool SyncCheck = false;
 	unsigned int Reports = 0;
 
 	void Switch(Category category)
@@ -157,6 +164,28 @@ namespace FrameProfilerImpl
 		return elapsed > 0.0 ? (__rdtsc() - FirstStamp) / elapsed : 1.0;
 	}
 
+	template<typename T>
+	int GetChecksum(const DynamicVectorClass<T*>& objects)
+	{
+		CRCEngine crc {}; // has no constructor of its own
+		for (const auto pObject : objects)
+			pObject->ComputeCRC(crc);
+		return crc();
+	}
+
+	// The game compares checksums like these between players to detect that they went out of sync. Two runs of the
+	// same match must give the same values in every frame, or a change affects more than performance.
+	void WriteChecksums()
+	{
+		const auto& random = ScenarioClass::Instance->Random;
+		unsigned int state = random.Next1 * 251 + random.Next2;
+		for (const auto value : random.Table)
+			state = _rotl(state, 5) ^ value;
+
+		fprintf(Output, ",%08X,%08X,%08X,%08X", GetChecksum(TechnoClass::Array),
+			GetChecksum(BulletClass::Array), GetChecksum(HouseClass::Array) ^ _rotl(GetChecksum(TeamClass::Array), 7) ^ _rotl(GetChecksum(FactoryClass::Array), 13), state);
+	}
+
 	void WriteFrame(double ticksPerMs)
 	{
 		if (!Output)
@@ -168,7 +197,7 @@ namespace FrameProfilerImpl
 			fprintf(Output, ",%.3f", time / ticksPerMs);
 
 		const auto& counts = CurrentFrame.Counts;
-		fprintf(Output, ",%u,%u,%u,%u,%u,%d,%d,%d\n",
+		fprintf(Output, ",%u,%u,%u,%u,%u,%d,%d,%d",
 			counts[static_cast<size_t>(Counter::Draws)],
 			counts[static_cast<size_t>(Counter::Sprites)],
 			counts[static_cast<size_t>(Counter::Voxels)],
@@ -177,6 +206,11 @@ namespace FrameProfilerImpl
 			TechnoClass::Array.Count,
 			FastBlitters::IsEnabled(),
 			FastOreSparkles::IsEnabled());
+
+		if (SyncCheck)
+			WriteChecksums();
+
+		fputc('\n', Output);
 	}
 
 	void BuildReport(double ticksPerMs)
@@ -668,7 +702,8 @@ namespace FrameProfilerImpl
 			fprintf(Output, "frame,total_ms");
 			for (const auto column : CategoryColumns)
 				fprintf(Output, ",%s", column);
-			fprintf(Output, ",draws,sprites,voxels,voxel_builds,cache_flushes,technos,fast_sprites,fast_ore_sparkles\n");
+			fprintf(Output, ",draws,sprites,voxels,voxel_builds,cache_flushes,technos,fast_sprites,fast_ore_sparkles%s\n",
+				SyncCheck ? ",sync_technos,sync_bullets,sync_houses,sync_random" : "");
 			Debug::Log("[FrameProfiler] Started, writing to %s.\n", path);
 
 			strcpy_s(strrchr(path, '.'), 16, "-sprites.csv");
@@ -684,13 +719,14 @@ namespace FrameProfilerImpl
 	}
 }
 
-void FrameProfiler::Install(bool compareFastSprites, bool compareFastOreSparkles)
+void FrameProfiler::Install(bool compareFastSprites, bool compareFastOreSparkles, bool syncCheck)
 {
 	static bool installed = false;
 
 	if (!installed)
 	{
 		installed = true;
+		FrameProfilerImpl::SyncCheck = syncCheck;
 		FrameProfilerImpl::CompareFastSprites = compareFastSprites && FastBlitters::IsInstalled();
 
 		if (compareFastSprites && !FastBlitters::IsInstalled())
