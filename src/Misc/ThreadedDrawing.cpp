@@ -13,6 +13,8 @@
 #include <tuple>
 #include <utility>
 
+struct ThreadedDrawing::Statistics ThreadedDrawing::Statistics = {};
+
 namespace ThreadedDrawingImpl
 {
 	constexpr int BandHeight = 64;
@@ -249,6 +251,9 @@ namespace ThreadedDrawingImpl
 		if (!IsPending())
 			return;
 
+		const auto start = __rdtsc();
+		++ThreadedDrawing::Statistics.Waits;
+
 		for (int i = 0; i < MaxBands; ++i)
 			DrawBand(i);
 
@@ -265,6 +270,7 @@ namespace ThreadedDrawingImpl
 		CopiesEnd = 0;
 		CopiedSurface = nullptr;
 		HasSprites = false;
+		ThreadedDrawing::Statistics.WaitTime += __rdtsc() - start;
 	}
 
 	// ---- Recording ----
@@ -377,6 +383,7 @@ namespace ThreadedDrawingImpl
 		if ((HasSprites && UsesDepth(pBlitter)) || IsInUse(pTarget))
 			Finish();
 
+		++ThreadedDrawing::Statistics.Direct;
 		return nullptr;
 	}
 
@@ -384,6 +391,7 @@ namespace ThreadedDrawingImpl
 	{
 		const auto index = static_cast<unsigned short>(QueueEnd % QueueSize);
 		++QueueEnd;
+		++ThreadedDrawing::Statistics.Recorded;
 
 		const int last = std::min((job.Bottom - 1) / BandHeight, MaxBands - 1);
 		for (int i = std::min(job.Top / BandHeight, MaxBands - 1); i <= last; ++i)
@@ -864,4 +872,25 @@ void ThreadedDrawing::Install(int threads)
 	Installed = true;
 	Enabled = true;
 	Debug::Log("[ThreadedDrawing] Installed.\n");
+}
+
+void ThreadedDrawing::SetEnabled(bool enabled)
+{
+	using namespace ThreadedDrawingImpl;
+
+	if (!Installed || (Started && !WakeUp))
+		return;
+
+	Finish();
+	Enabled = enabled;
+}
+
+bool ThreadedDrawing::IsInstalled()
+{
+	return ThreadedDrawingImpl::Installed;
+}
+
+bool ThreadedDrawing::IsEnabled()
+{
+	return ThreadedDrawingImpl::Enabled;
 }

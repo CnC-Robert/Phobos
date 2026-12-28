@@ -2027,6 +2027,7 @@ PreserveCSFWhitespace=false      ; boolean
 
 #### New:
 - [Threaded drawing](User-Interface.md#threaded-drawing) (by Robert)
+- [Frame profiler](Miscellanous.md#frame-profiler) (by Robert)
 - [Customized transport plane for teams](AI-Scripting-and-Mapping.md#customized-transport-plane-for-teams) (by FlyStar)
 - [Modify ammo on impact](New-or-Enhanced-Logics.md#modify-ammo-on-impact) (by FS-21)
 - [Customize ivan bomb visibility](Fixed-or-Improved-Logics.md#customize-ivan-bomb-visibility) (by NetsuNegi)

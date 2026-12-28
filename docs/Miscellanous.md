@@ -23,6 +23,25 @@ This page describes every change in Phobos that wasn't categorized into a proper
 
 - There's a [new hotkey](User-Interface.md#dump-object-info) to dump selected/hovered object info on press. Available only if `DebugKeysEnabled` under `[GlobalControls]` is set to true in `rulesmd.ini`.
 
+### Frame profiler
+
+- It is possible to measure where the time of each game frame goes. Averages over the last second are shown on the battlefield, and every frame is written to `debug\frameprofile.<date>-<time>.csv`. A second file ending in `-sprites.csv` lists the drawing routines used in each second.
+  - `Logic` is the game simulation, `Ground` covers tiles, overlays and shroud, `Object code` is the per-object work of drawing and `Sprite pixels` / `Voxel pixels` are the pixel loops.
+  - `Voxel build` is the time spent rendering voxels that were not in the voxel cache. `flushes` counts how often the full cache was discarded during the last second.
+  - `Map copy` is the copy of the finished ground image to the frame, which happens in full for every frame. `Ore sparkles` is the search for sparkling ore and water. `Lines` are lasers, bolts, trails and beams, and `Effects` is the rest of the battlefield. The file splits `Effects` by the part of the frame it runs in.
+  - `Present` is the copy to the primary surface, including any frame limit applied by the DirectDraw wrapper. `Waiting` is spare time in the game's own frame limiter.
+  - Paused frames, frames longer than a second and frames without window focus are not recorded.
+- `FrameProfiler.CompareThreadedDrawing` turns [threaded drawing](User-Interface.md#threaded-drawing) on and off every second, so that both versions can be compared within the same battle. The `threaded_drawing` column of both files tells which one was active. It requires `ThreadedDrawing=true`. With threaded drawing the time of the sprites themselves is spent on other processor cores. The recording only shows what the game itself still has to do and, in `threaded_wait_ms`, how long it waited for them.
+- `FrameProfiler.SyncCheck` adds checksums of all technos, bullets, houses, teams, factories and the random number generator for every frame. Two runs of the same match with the same random seed must give identical values, otherwise a change would cause desyncs in multiplayer. It also adds a checksum of the tactical view. To make that comparable, the overlay and the ore sparkles, which follow the clock, are not shown.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+FrameProfiler=false                         ; boolean
+FrameProfiler.CompareThreadedDrawing=false  ; boolean
+FrameProfiler.SyncCheck=false               ; boolean
+```
+
 ### Frame Step In
 
 - There's a [new hotkey](User-Interface.md#toggle-frame-by-frame-mode) to execute the game frame by frame for development usage.

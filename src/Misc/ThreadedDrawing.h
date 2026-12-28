@@ -8,4 +8,16 @@ class ThreadedDrawing
 public:
 	// 0 threads chooses a number that fits the processor.
 	static void Install(int threads);
+	static void SetEnabled(bool enabled);
+	static bool IsInstalled();
+	static bool IsEnabled();
+
+	struct Statistics
+	{
+		unsigned int Recorded; // sprites drawn by the worker threads
+		unsigned int Direct;   // sprites the game drew itself
+		unsigned int Waits;    // times that other code needed the picture halfway
+		unsigned __int64 WaitTime;
+	};
+	static Statistics Statistics;
 };
