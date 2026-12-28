@@ -553,6 +553,20 @@ HideLaserTrailEffects=false  ; boolean
 HideShakeEffects=false       ; boolean
 ```
 
+### Threaded drawing
+
+- Units, buildings and other sprites, and the finished ground below them, are drawn by several processor cores at the same time, while the game itself continues. The image is the same and the game logic is not affected, so it can be used in multiplayer even if other players do not use it.
+  - `ThreadedDrawing.Threads` sets the number of extra threads. With `0` it depends on the processor: half of its logical cores, but at most 4.
+  - With cnc-ddraw the finished frame is also copied to the screen this way.
+  - It has no effect if the game may only use one processor core, for example because of `SingleProcAffinity` in the CnCNet client's settings.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+ThreadedDrawing=true       ; boolean
+ThreadedDrawing.Threads=0  ; integer
+```
+
 ### Visual indication of income from grinders and refineries
 
 - `DisplayIncome` can be set to display the amount of credits acquired when a building is grinding units / receiving ore dump from harvesters or slaves.
