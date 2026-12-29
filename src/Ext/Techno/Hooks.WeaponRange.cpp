@@ -1,5 +1,6 @@
 #include <Ext/WeaponType/Body.h>
 #include <Ext/Building/Body.h>
+#include <Misc/FastGameLogic.h>
 
 // Reimplements the game function with few changes / optimizations
 DEFINE_HOOK(0x7012C2, TechnoClass_WeaponRange, 0x8)
@@ -284,6 +285,7 @@ DEFINE_HOOK(0x4D5FBD, FootClass_ApproachTarget_BeforeSearching, 0xA)
 	R->ESI(pType->MovementZone);
 
 	GET_STACK(int, searchRange, STACK_OFFSET(0x158, -0x120));
+	FastGameLogic::ForgetApproachRoutes();
 	ApproachTargetTemp::FromMaximumRange = true;
 	ApproachTargetTemp::SearchRange = searchRange;
 

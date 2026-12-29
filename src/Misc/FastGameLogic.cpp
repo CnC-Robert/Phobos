@@ -406,6 +406,170 @@ namespace PathSearch
 	}
 }
 
+// To attack something out of range, a unit tries many places around the target. For each of them, the original looks for
+// a rough route over the zones of the map, from there to the target and from the unit to there. If the target cannot be
+// reached it does that for every place, although most of them are in the same few zones. The outcome only depends on the
+// zones, the unit and the threat its owner sees in each part of the map. None of that changes while a unit is looking,
+// so every route has to be calculated only once.
+namespace ApproachRoutes
+{
+	constexpr DWORD GetRouteLength = 0x42D170;
+	constexpr DWORD GetRouteLengthCalls[] = { 0x4D679E, 0x4D684A };
+	constexpr DWORD FindRouteCall = 0x42D222;
+	constexpr DWORD FindRouteOriginal = 0x42C290;
+	constexpr DWORD ThreatCheck = 0x42C563;
+	constexpr byte ThreatCheckOriginal[] = { 0x84, 0xC0, 0x89, 0x54, 0x24, 0x54, 0x74, 0x33 };
+
+	constexpr int LevelCount = 3;
+	constexpr int MaxRoutes = 64;
+
+	struct SubzoneIDs
+	{
+		WORD Levels[LevelCount];
+
+		bool operator==(const SubzoneIDs&) const = default;
+	};
+
+	// Everything that is used of a route to calculate its length.
+	struct Route
+	{
+		SubzoneIDs From;
+		SubzoneIDs To;
+		int MovementZone;
+		bool Found;
+		int Count;
+		WORD Ends[4]; // the first two and the last two zones
+	};
+
+	Route Routes[MaxRoutes];
+	int RouteCount = 0;
+	bool Enabled = false;
+
+	using FindRouteFunction = bool(__thiscall*)(AStarClass*, const CellStruct*, const CellStruct*, int, FootClass*);
+	using GetRouteLengthFunction = int(__thiscall*)(AStarClass*, const CellStruct*, const CellStruct*, FootClass*, bool, bool, int);
+
+	SubzoneIDs GetSubzones(const CellStruct& cell)
+	{
+		const int index = reinterpret_cast<int(__thiscall*)(const MapClass*, const CellStruct*)>(0x56D3F0)(&MapClass::Instance, &cell);
+		return *reinterpret_cast<const SubzoneIDs*>(*reinterpret_cast<const byte* const*>(0x87F858) + index * 10);
+	}
+
+	int& GetCount(AStarClass* pThis)
+	{
+		return *reinterpret_cast<int*>(reinterpret_cast<byte*>(pThis) + 0xC74);
+	}
+
+	WORD* GetZones(AStarClass* pThis)
+	{
+		return reinterpret_cast<WORD*>(reinterpret_cast<byte*>(pThis) + 0xBC);
+	}
+
+	bool __fastcall FindRoute(AStarClass* pThis, void*, const CellStruct* pFrom, const CellStruct* pTo, int movementZone, FootClass* pFoot)
+	{
+		const auto original = reinterpret_cast<FindRouteFunction>(FindRouteOriginal);
+
+		if (!Enabled)
+			return original(pThis, pFrom, pTo, movementZone, pFoot);
+
+		const auto from = GetSubzones(*pFrom);
+		const auto to = GetSubzones(*pTo);
+
+		for (int i = 0; i < RouteCount; ++i)
+		{
+			const auto& route = Routes[i];
+
+			if (route.From == from && route.To == to && route.MovementZone == movementZone)
+			{
+				if (route.Found)
+				{
+					const auto pZones = GetZones(pThis);
+					GetCount(pThis) = route.Count;
+					pZones[0] = route.Ends[0];
+
+					if (route.Count > 1)
+					{
+						pZones[1] = route.Ends[1];
+						pZones[route.Count - 2] = route.Ends[2];
+						pZones[route.Count - 1] = route.Ends[3];
+					}
+				}
+
+				return route.Found;
+			}
+		}
+
+		const bool found = original(pThis, pFrom, pTo, movementZone, pFoot);
+
+		if (RouteCount < MaxRoutes)
+		{
+			auto& route = Routes[RouteCount++];
+			route = { from, to, movementZone, found };
+
+			if (found)
+			{
+				const auto pZones = GetZones(pThis);
+				route.Count = GetCount(pThis);
+				route.Ends[0] = pZones[0];
+
+				if (route.Count > 1)
+				{
+					route.Ends[1] = pZones[1];
+					route.Ends[2] = pZones[route.Count - 2];
+					route.Ends[3] = pZones[route.Count - 1];
+				}
+			}
+		}
+
+		return found;
+	}
+
+	int __fastcall GetLength(AStarClass* pThis, void*, const CellStruct* pFrom, const CellStruct* pTo, FootClass* pFoot,
+		bool fromBridge, bool toBridge, int movementZone)
+	{
+		Enabled = true;
+		const int length = reinterpret_cast<GetRouteLengthFunction>(GetRouteLength)(pThis, pFrom, pTo, pFoot, fromBridge, toBridge, movementZone);
+		Enabled = false;
+		return length;
+	}
+
+	// The original calculates the threat for every neighbor of a zone, and only then finds out that the unit cannot go
+	// there at all, or that the neighbor is not part of the route found on the level above. This does those checks first.
+	__declspec(naked) void CheckBeforeThreat()
+	{
+		__asm
+		{
+			mov [esp + 54h], edx
+			mov ecx, [esp + 58h]
+			cmp dword ptr [ecx + edx * 4], 1
+			jne skip
+			cmp byte ptr [esp + 12h], 0
+			jne allowed
+			cmp edx, 1
+			je allowed
+			mov ecx, [esp + 44h]
+			mov ecx, [ecx + esi * 4]
+			cmp ecx, [edi + 28h]
+			jne skip
+		allowed:
+			test al, al
+			jz noThreat
+			mov eax, 42C56Bh
+			jmp eax
+		noThreat:
+			mov eax, 42C59Eh
+			jmp eax
+		skip:
+			mov eax, 42C726h
+			jmp eax
+		}
+	}
+}
+
+void FastGameLogic::ForgetApproachRoutes()
+{
+	ApproachRoutes::RouteCount = 0;
+}
+
 void FastGameLogic::Install()
 {
 	const auto matches = [](DWORD address, const auto& expected)
@@ -450,6 +614,28 @@ void FastGameLogic::Install()
 	else
 	{
 		Debug::Log("[FastGameLogic] The call of the path search is not as expected and is not replaced.\n");
+	}
+
+	const auto isCall = [](DWORD address, DWORD target)
+	{
+		return *reinterpret_cast<const byte*>(address) == 0xE8 && address + 5 + *reinterpret_cast<const DWORD*>(address + 1) == target;
+	};
+
+	if (isCall(ApproachRoutes::FindRouteCall, ApproachRoutes::FindRouteOriginal)
+		&& isCall(ApproachRoutes::GetRouteLengthCalls[0], ApproachRoutes::GetRouteLength)
+		&& isCall(ApproachRoutes::GetRouteLengthCalls[1], ApproachRoutes::GetRouteLength)
+		&& matches(ApproachRoutes::ThreatCheck, ApproachRoutes::ThreatCheckOriginal))
+	{
+		Patch::Apply_CALL(ApproachRoutes::FindRouteCall, &ApproachRoutes::FindRoute);
+
+		for (const auto call : ApproachRoutes::GetRouteLengthCalls)
+			Patch::Apply_CALL(call, &ApproachRoutes::GetLength);
+
+		Patch::Apply_LJMP(ApproachRoutes::ThreatCheck, &ApproachRoutes::CheckBeforeThreat);
+	}
+	else
+	{
+		Debug::Log("[FastGameLogic] The code for approaching a target is not as expected and is not replaced.\n");
 	}
 
 	Debug::Log("[FastGameLogic] Installed.\n");
