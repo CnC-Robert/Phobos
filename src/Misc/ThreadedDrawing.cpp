@@ -106,6 +106,7 @@ namespace ThreadedDrawingImpl
 	bool Enabled = false;
 	bool Started = false;
 	bool SamplingInstalled = false;
+	bool SamplingEnabled = false; // can be switched during the game
 	int SpriteCalls = 0; // only the game's sprite functions may lock surfaces without waiting
 	bool SourceIsTemporary = false;
 
@@ -710,7 +711,7 @@ namespace ThreadedDrawingImpl
 	{
 		PartCount = 0;
 		HasSampledPart = false;
-		IsAssembling = SamplingInstalled && Enabled && Active.load(std::memory_order_relaxed);
+		IsAssembling = SamplingEnabled && Enabled && Active.load(std::memory_order_relaxed);
 	}
 
 	// Where something starts on the surface that vehicles are put together on, or -1 if it is somewhere else.
@@ -1212,7 +1213,7 @@ namespace ThreadedDrawingImpl
 
 			const auto pSource = reinterpret_cast<BSurface*>(std::get<1>(std::tie(args...)));
 			StoredPicture = static_cast<const byte*>(pSource->Buffer.Buffer);
-			StoredSamples = VoxelSamples::Find(StoredPicture);
+			StoredSamples = SamplingEnabled ? VoxelSamples::Find(StoredPicture) : nullptr;
 			const auto result = Sprite(ecx, edx, args...);
 			StoredSamples = nullptr;
 			return result;
@@ -1276,7 +1277,7 @@ namespace ThreadedDrawingImpl
 
 	float* __fastcall RenderVoxel(float* result)
 	{
-		if (IsCacheable && Enabled && IsGameThread())
+		if (IsCacheable && SamplingEnabled && Enabled && IsGameThread())
 			return VoxelSamples::Render(result);
 
 		VoxelSamples::DiscardCurrent();
@@ -1412,7 +1413,37 @@ void ThreadedDrawing::InstallVoxelSupersampling()
 	CallSite<0x706E51, 2>::Install(&CallSite<0x706E51, 2>::StoreShadow);
 
 	SamplingInstalled = true;
+	SamplingEnabled = true;
 	Debug::Log("[ThreadedDrawing] Voxel supersampling installed.\n");
+}
+
+bool ThreadedDrawing::IsVoxelSupersamplingInstalled()
+{
+	return ThreadedDrawingImpl::SamplingInstalled;
+}
+
+bool ThreadedDrawing::IsVoxelSupersamplingEnabled()
+{
+	return ThreadedDrawingImpl::SamplingEnabled;
+}
+
+void ThreadedDrawing::SetVoxelSupersamplingEnabled(bool enabled)
+{
+	using namespace ThreadedDrawingImpl;
+
+	if (!SamplingInstalled || enabled == SamplingEnabled)
+		return;
+
+	Finish();
+	IsAssembling = false;
+	VoxelSamples::DiscardCurrent();
+	VoxelSamples::RemoveAll();
+
+	// Pictures that were made without samples stay that way, so the game has to make all of them again.
+	if (enabled)
+		reinterpret_cast<void(__cdecl*)()>(0x5F99E0)();
+
+	SamplingEnabled = enabled;
 }
 
 void ThreadedDrawing::SetEnabled(bool enabled)

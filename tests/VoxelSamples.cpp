@@ -302,7 +302,7 @@ int __cdecl main(int count, char** arguments)
 	Write(0xB2D928, voxelSurface, sizeof(voxelSurface));
 	Drawing::GreenShiftRight = 2;
 	static byte arena[0x3D0900];
-	const DWORD cache[] { DWORD(arena), sizeof(arena), DWORD(arena) };
+	const DWORD cache[] { sizeof(arena), DWORD(arena), DWORD(arena) }; // size, start, next free place
 	Write(0x887460, cache, sizeof(cache));
 	Depth = { 0x7E2070, Width, Height, 0, 2, DepthPixels.data(), Width * Height * 2, false };
 	Light = { 0x7E2070, Width, Height, 0, 2, LightPixels.data(), Width * Height * 2, false };
@@ -558,6 +558,25 @@ int __cdecl main(int count, char** arguments)
 		flushed = Finished() == wanted;
 	}
 	Check(flushed, "emptying the cache halfway is harmless");
+
+	// Switching it off and on during the game, each time while there is still something waiting to be drawn
+	{
+		Write(0x887468, cache + 2, 4); VoxelSamples::RemoveAll();
+		VoxelCacheStruct* entries[2];
+		auto make = [&] { for (int part = 0; part < 2; ++part) { Prepare(1, 1, 1, part ? TurretPart : HullPart); IsCacheable = true; RenderVoxel(shape); entries[part] = Store(shape); } };
+		auto drawAll = [&] { StartVehicle(); for (int part = 0; part < 2; ++part) DrawPart(entries[part], nullptr, partPlace(part).X, partPlace(part).Y); DrawVehicle({ 60, 60, 140, 140 }, plain, 300, 100); DrawCached(entries[0], compressed, 100, 100); };
+		make(); Clear(); drawAll(); const auto smooth = Finished();
+		Clear(); drawAll(); ThreadedDrawing::SetVoxelSupersamplingEnabled(false);
+		bool switching = Finished() == smooth && !ThreadedDrawing::IsVoxelSupersamplingEnabled() && !VoxelSamples::IsStored(entries[0]->Buffer);
+		Clear(); drawAll(); const auto normal = Finished();
+		make(); switching &= !VoxelSamples::GetCurrent() && !VoxelSamples::IsStored(entries[0]->Buffer);
+		Clear(); drawAll(); switching &= Finished() == normal && normal != smooth;
+		for (const WORD c : normal) switching &= c == 0x5386 || c == 0x4B25 || std::find(palette, palette + 7, c) != palette + 7; // no mixed colors
+		Clear(); drawAll(); ThreadedDrawing::SetVoxelSupersamplingEnabled(true);
+		switching &= Finished() == normal && *reinterpret_cast<DWORD*>(0x887468) == DWORD(arena); // the game's cache is empty
+		make(); Clear(); drawAll(); switching &= Finished() == smooth;
+		Check(switching, "switching off and on again");
+	}
 
 	// Pictures: normal, sampled and what an unlimited number of samples would give
 	Write(0x887468, cache + 2, 4); VoxelSamples::RemoveAll();

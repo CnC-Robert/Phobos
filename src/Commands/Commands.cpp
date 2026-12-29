@@ -8,6 +8,7 @@
 #include "FrameStep.h"
 #include "ToggleDigitalDisplay.h"
 #include "ToggleDesignatorRange.h"
+#include "ToggleVoxelSupersampling.h"
 #include "SaveVariablesToFile.h"
 #include "SelectCaptured.h"
 #include "ToggleSWSidebar.h"
@@ -22,6 +23,7 @@
 
 #include <Ext/Sidebar/SWSidebar/SWSidebarClass.h>
 #include <Misc/MessageColumn.h>
+#include <Misc/ThreadedDrawing.h>
 
 DEFINE_HOOK(0x533066, CommandClassCallback_Register, 0x6)
 {
@@ -38,6 +40,10 @@ DEFINE_HOOK(0x533066, CommandClassCallback_Register, 0x6)
 
 	if (Phobos::Config::ToggleDesignatorRangeCommand)
 		MakeCommand<ToggleDesignatorRangeCommandClass>();
+
+	// Only if it was turned on in the settings, which have been read by now
+	if (ThreadedDrawing::IsVoxelSupersamplingInstalled())
+		MakeCommand<ToggleVoxelSupersamplingCommandClass>();
 
 	if (Phobos::Config::MessageDisplayInCenter && Phobos::Config::ToggleMessageListCommand)
 		MakeCommand<ToggleMessageListCommandClass>();

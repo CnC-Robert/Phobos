@@ -10,6 +10,10 @@ public:
 	static void Install(int threads);
 	// Smooths vehicles and other cached voxel objects. Only works with threaded drawing.
 	static void InstallVoxelSupersampling();
+	static bool IsVoxelSupersamplingInstalled();
+	static bool IsVoxelSupersamplingEnabled();
+	// Not while the game is drawing.
+	static void SetVoxelSupersamplingEnabled(bool enabled);
 	static void SetEnabled(bool enabled);
 	static bool IsInstalled();
 	static bool IsEnabled();

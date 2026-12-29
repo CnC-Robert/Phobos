@@ -634,6 +634,8 @@ In `RA2MD.INI`:
 VoxelSupersampling=false  ; boolean
 ```
 
+- With this enabled, it can be switched off and on again during the game with [a hotkey](#toggle-voxel-supersampling).
+
 ### Visual indication of income from grinders and refineries
 
 - `DisplayIncome` can be set to display the amount of credits acquired when a building is grinding units / receiving ore dump from harvesters or slaves.
@@ -794,6 +796,12 @@ In `rulesmd.ini`:
 [GlobalControls]
 ToggleMessageListKeyEnabled=true    ; boolean
 ```
+
+### `[ ]` Toggle Voxel Supersampling
+
+- Switches [voxel supersampling](#voxel-supersampling) off and on again. Only available if the game was started with `VoxelSupersampling=true`. Other players are not affected.
+  - Switching it on makes the game draw all pictures of voxel objects again, which can take a moment.
+- For localization add `TXT_VOXEL_SUPERSAMPLING`, `TXT_VOXEL_SUPERSAMPLING_DESC`, `MSG:VoxelSupersamplingOn` and `MSG:VoxelSupersamplingOff` into your `.csf` file.
 
 ```{important}
 **Development Hotkey Commands**
