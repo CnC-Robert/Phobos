@@ -620,6 +620,19 @@ ThreadedDrawing=true       ; boolean
 ThreadedDrawing.Threads=0  ; integer
 ```
 
+### Voxel supersampling
+
+- Vehicles, aircraft and other objects made of voxels can be drawn with smoother edges and details. This is a prototype and turned off by default. The game logic is not affected.
+  - It requires [threaded drawing](#threaded-drawing) and has no effect without it.
+  - Every new picture of a voxel object takes about five times as long to make. The game keeps these pictures, so this is only noticeable when many vehicles turn at the same time.
+  - Shadows, debris, projectiles, cloaking effects and objects that the game does not keep pictures of look the same as before.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+VoxelSupersampling=false  ; boolean
+```
+
 ### Visual indication of income from grinders and refineries
 
 - `DisplayIncome` can be set to display the amount of credits acquired when a building is grinding units / receiving ore dump from harvesters or slaves.

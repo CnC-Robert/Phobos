@@ -8,6 +8,8 @@ class ThreadedDrawing
 public:
 	// 0 threads chooses a number that fits the processor.
 	static void Install(int threads);
+	// Smooths vehicles and other cached voxel objects. Only works with threaded drawing.
+	static void InstallVoxelSupersampling();
 	static void SetEnabled(bool enabled);
 	static bool IsInstalled();
 	static bool IsEnabled();

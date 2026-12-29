@@ -255,6 +255,7 @@
     <ClCompile Include="src\Misc\FastOreSparkles.cpp" />
     <ClCompile Include="src\Misc\FastRedraws.cpp" />
     <ClCompile Include="src\Misc\ThreadedDrawing.cpp" />
+    <ClCompile Include="src\Misc\VoxelSamples.cpp" />
     <ClCompile Include="src\Misc\FlyingStrings.cpp" />
     <ClCompile Include="src\Misc\FrameProfiler.cpp" />
     <ClCompile Include="src\Misc\Hooks.AlphaImage.cpp" />
@@ -424,6 +425,7 @@
     <ClInclude Include="src\Misc\FastOreSparkles.h" />
     <ClInclude Include="src\Misc\FastRedraws.h" />
     <ClInclude Include="src\Misc\ThreadedDrawing.h" />
+    <ClInclude Include="src\Misc\VoxelSamples.h" />
     <ClInclude Include="src\Misc\FlyingStrings.h" />
     <ClInclude Include="src\Misc\FrameProfiler.h" />
     <ClInclude Include="src\Misc\MessageColumn.h" />

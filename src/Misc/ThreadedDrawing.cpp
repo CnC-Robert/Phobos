@@ -1,9 +1,15 @@
 #include "ThreadedDrawing.h"
+#include "VoxelSamples.h"
 
 #include <Drawing.h>
 #include <Surface.h>
 
+#include <FootClass.h>
+#include <TechnoClass.h>
+#include <TechnoTypeClass.h>
+
 #include <Utilities/Debug.h>
+#include <Utilities/Macro.h>
 #include <Utilities/Patch.h>
 
 #include <algorithm>
@@ -48,6 +54,7 @@ namespace ThreadedDrawingImpl
 		int Top;
 		int Bottom;
 		WORD Tint;
+		const byte* Samples[VoxelSamples::Count]; // replace the source if there are any
 	};
 
 	// Written by the game thread: Jobs, Recorded. Written by the thread that has claimed the band: Drawn.
@@ -90,6 +97,95 @@ namespace ThreadedDrawingImpl
 
 	// ---- Drawing ----
 
+	// Part of a row in the depth buffer, which can continue at the start of the buffer.
+	struct DepthPart
+	{
+		WORD* First;
+		int FirstLength;
+		WORD* Second;
+		int SecondLength;
+
+		DepthPart(const ZBuffer* pBuffer, WORD* row, int length)
+		{
+			const int room = static_cast<int>((reinterpret_cast<DWORD>(pBuffer->BufferTail) - reinterpret_cast<DWORD>(row)) / sizeof(WORD));
+			First = row;
+			FirstLength = std::min(length, room);
+			Second = reinterpret_cast<WORD*>(reinterpret_cast<DWORD>(row + FirstLength) - pBuffer->BufferSize);
+			SecondLength = length - FirstLength;
+		}
+
+		void Read(WORD* target) const
+		{
+			memcpy(target, First, FirstLength * sizeof(WORD));
+			if (SecondLength > 0)
+				memcpy(target + FirstLength, Second, SecondLength * sizeof(WORD));
+		}
+
+		void Write(const WORD* source) const
+		{
+			memcpy(First, source, FirstLength * sizeof(WORD));
+			if (SecondLength > 0)
+				memcpy(Second, source + FirstLength, SecondLength * sizeof(WORD));
+		}
+	};
+
+	// Draws a row once with every sample, each time on the original background, and keeps the average.
+	template<typename T>
+	void DrawSamples(byte* target, WORD* depthRow, int length, const T& draw)
+	{
+		constexpr int count = VoxelSamples::Count;
+		WORD background[VoxelSamples::BufferPitch];
+		WORD depths[VoxelSamples::BufferPitch];
+		WORD colors[count][VoxelSamples::BufferPitch];
+		WORD newDepths[count][VoxelSamples::BufferPitch];
+		const DepthPart depth { ZBuffer::Instance, depthRow, length };
+		const size_t size = length * sizeof(WORD);
+		memcpy(background, target, size);
+		depth.Read(depths);
+		bool depthChanged = false;
+
+		for (int i = 0; i < count; ++i)
+		{
+			draw(i);
+			memcpy(colors[i], target, size);
+			memcpy(target, background, size);
+			depth.Read(newDepths[i]);
+
+			if (memcmp(newDepths[i], depths, size))
+			{
+				depth.Write(depths);
+				depthChanged = true;
+			}
+		}
+
+		const WORD* const samples[count] = { colors[0], colors[1], colors[2], colors[3] };
+		VoxelSamples::Average(reinterpret_cast<WORD*>(target), samples, length, Drawing::GreenShiftRight == 2);
+
+		if (!depthChanged)
+			return;
+
+		// A pixel that is covered for at least a half hides what is behind it.
+		for (int x = 0; x < length; ++x)
+		{
+			int changed = 0;
+			WORD newDepth = depths[x];
+
+			for (const auto& row : newDepths)
+			{
+				if (row[x] != depths[x])
+				{
+					++changed;
+					newDepth = row[x];
+				}
+			}
+
+			if (changed * 2 >= count)
+				depths[x] = newDepth;
+		}
+
+		depth.Write(depths);
+	}
+
 	void DrawRows(const Job& job, int top, int bottom)
 	{
 		using Compressed = void(__thiscall*)(void*, byte*, const byte*, int, int, int, WORD*, WORD*, int, int, const char*);
@@ -118,25 +214,42 @@ namespace ThreadedDrawingImpl
 		int depth = job.Depth;
 		int slopeError = job.SlopeError;
 		int warp = job.Warp;
+		const bool sampled = job.Samples[0] != nullptr;
+		const byte* samples[VoxelSamples::Count];
+		std::copy(std::begin(job.Samples), std::end(job.Samples), samples);
+
+		auto drawRow = [&](const byte* row)
+		{
+			if (compressed)
+			{
+				if (job.Tint)
+					reinterpret_cast<CompressedTinted>(job.Function)(job.Blitter, target, row + 2, job.Length, job.Skip, depth, depthRow, lightRow, job.Brightness, warp, depthShape, job.Tint);
+				else
+					reinterpret_cast<Compressed>(job.Function)(job.Blitter, target, row + 2, job.Length, job.Skip, depth, depthRow, lightRow, job.Brightness, warp, depthShape);
+			}
+			else
+			{
+				if (job.Tint)
+					reinterpret_cast<PlainTinted>(job.Function)(job.Blitter, target, row, job.Length, depth, depthRow, lightRow, job.Brightness, warp, job.Tint);
+				else
+					reinterpret_cast<Plain>(job.Function)(job.Blitter, target, row, job.Length, depth, depthRow, lightRow, job.Brightness, warp);
+			}
+		};
 
 		for (int y = job.Top; y < bottom; ++y)
 		{
 			if (y >= top)
 			{
-				if (compressed)
-				{
-					if (job.Tint)
-						reinterpret_cast<CompressedTinted>(job.Function)(job.Blitter, target, source + 2, job.Length, job.Skip, depth, depthRow, lightRow, job.Brightness, warp, depthShape, job.Tint);
-					else
-						reinterpret_cast<Compressed>(job.Function)(job.Blitter, target, source + 2, job.Length, job.Skip, depth, depthRow, lightRow, job.Brightness, warp, depthShape);
-				}
+				if (sampled)
+					DrawSamples(target, depthRow, job.Length, [&](int i) { drawRow(samples[i]); });
 				else
-				{
-					if (job.Tint)
-						reinterpret_cast<PlainTinted>(job.Function)(job.Blitter, target, source, job.Length, depth, depthRow, lightRow, job.Brightness, warp, job.Tint);
-					else
-						reinterpret_cast<Plain>(job.Function)(job.Blitter, target, source, job.Length, depth, depthRow, lightRow, job.Brightness, warp);
-				}
+					drawRow(source);
+			}
+
+			if (sampled)
+			{
+				for (auto& sample : samples)
+					sample += compressed ? *reinterpret_cast<const WORD*>(sample) : job.SourcePitch;
 			}
 
 			target += job.TargetPitch;
@@ -376,6 +489,7 @@ namespace ThreadedDrawingImpl
 				job.TargetPitch = pitch;
 				job.Top = offset / pitch;
 				job.Bottom = job.Top + height;
+				job.Samples[0] = nullptr;
 				return &job;
 			}
 		}
@@ -431,6 +545,54 @@ namespace ThreadedDrawingImpl
 		return size <= CopySize;
 	}
 
+	const VoxelSamples::Picture* StoredSamples = nullptr; // of the cached voxel picture that is being drawn
+	bool IsFreshVoxel = false; // drawing what is in the game's voxel buffer now
+
+	// The game has already skipped the rows above the visible part.
+	void AddStoredSamples(Job& job, const byte* first, int rows)
+	{
+		const auto pPicture = StoredSamples;
+
+		if (!pPicture || job.Length > VoxelSamples::BufferPitch)
+			return;
+
+		int skipped = 0;
+		for (; first < job.Source && skipped < pPicture->Height; ++skipped)
+			first += *reinterpret_cast<const WORD*>(first);
+
+		if (first != job.Source || skipped + rows > pPicture->Height)
+			return;
+
+		for (int i = 0; i < VoxelSamples::Count; ++i)
+		{
+			auto sample = pPicture->Samples[i];
+			for (int y = 0; y < skipped; ++y)
+				sample += *reinterpret_cast<const WORD*>(sample);
+
+			job.Samples[i] = sample;
+		}
+	}
+
+	// Where the visible part starts within the samples, or -1 if there are none for it.
+	int GetFreshOffset(const byte* source, int pitch, int length, int rows)
+	{
+		const auto pPicture = IsFreshVoxel ? VoxelSamples::GetCurrent() : nullptr;
+		const int position = source - VoxelSamples::Buffer;
+
+		if (!pPicture || pitch != VoxelSamples::BufferPitch || position < 0 || position >= pitch * pitch)
+			return -1;
+
+		const int x = position % pitch - pPicture->X;
+		const int y = position / pitch - pPicture->Y;
+
+		if (x < 0 || y < 0 || x + length > pPicture->Width || y + rows > pPicture->Height)
+			return -1;
+
+		return y * pPicture->Width + x;
+	}
+
+	const byte* StoredPicture = nullptr;
+
 	bool __fastcall RecordCompressed(const Registers& game)
 	{
 		if (!IsGameThread())
@@ -471,6 +633,7 @@ namespace ThreadedDrawingImpl
 		pJob->SlopeAdd = game.Stack<int>(0x20);
 		pJob->SlopeLimit = game.Stack<int>(0x24);
 		pJob->SlopeStep = game.Stack<const int*>(0x38)[4];
+		AddStoredSamples(*pJob, StoredPicture, game.EAX);
 		AddJob(*pJob);
 		return true;
 	}
@@ -483,7 +646,10 @@ namespace ThreadedDrawingImpl
 		const auto pBlitter = game.Stack<void*>(0x70);
 		const int sourcePitch = game.Stack<int>(0x74);
 		const int length = game.Stack<int>(0x54);
-		const int size = SourceIsTemporary ? length * static_cast<int>(game.ESI) : 0;
+		const int rows = game.ESI;
+		const int freshOffset = GetFreshOffset(game.Stack<const byte*>(0x60), sourcePitch, length, rows);
+		const int pictures = freshOffset >= 0 ? VoxelSamples::Count : 1;
+		const int size = SourceIsTemporary ? length * rows * pictures : 0;
 
 		if (sourcePitch <= 0 || length <= 0 || !ReserveCopy(size))
 		{
@@ -502,7 +668,16 @@ namespace ThreadedDrawingImpl
 		pJob->SourcePitch = sourcePitch;
 		pJob->Length = length;
 
-		if (size)
+		if (size && freshOffset >= 0)
+		{
+			const auto pPicture = VoxelSamples::GetCurrent();
+			for (int i = 0; i < VoxelSamples::Count; ++i)
+				pJob->Samples[i] = CopyRows(pPicture->Samples[i] + freshOffset, pPicture->Width, length, rows);
+
+			pJob->Source = pJob->Samples[0];
+			pJob->SourcePitch = length;
+		}
+		else if (size)
 		{
 			pJob->Source = CopyRows(pJob->Source, sourcePitch, length, game.ESI);
 			pJob->SourcePitch = length;
@@ -777,11 +952,59 @@ namespace ThreadedDrawingImpl
 			return result;
 		}
 
-		static DWORD __fastcall AfterFinish(DWORD ecx, DWORD edx, StackArgument<I>... args)
+		// A voxel picture from the game's cache
+		static DWORD __fastcall CachedVoxel(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
-			if (IsGameThread())
-				Finish();
+			if (!IsGameThread())
+				return Original(ecx, edx, args...);
 
+			const auto pSource = reinterpret_cast<BSurface*>(std::get<1>(std::tie(args...)));
+			StoredPicture = static_cast<const byte*>(pSource->Buffer.Buffer);
+			StoredSamples = VoxelSamples::Find(StoredPicture);
+			const auto result = Sprite(ecx, edx, args...);
+			StoredSamples = nullptr;
+			return result;
+		}
+
+		// A voxel picture that was not in the cache
+		static DWORD __fastcall FreshVoxel(DWORD ecx, DWORD edx, StackArgument<I>... args)
+		{
+			IsFreshVoxel = true;
+			const auto result = Original(ecx, edx, args...);
+			IsFreshVoxel = false;
+			return result;
+		}
+
+		// The game compresses the picture of a shadow into its cache, possibly where another picture used to be.
+		static DWORD __fastcall StoreShadow(DWORD ecx, DWORD edx, StackArgument<I>... args)
+		{
+			VoxelSamples::DiscardCurrent();
+			return StoreVoxel(ecx, edx, args...);
+		}
+
+		// The same for the picture of an object. Its samples are kept as well.
+		static DWORD __fastcall StoreVoxel(DWORD ecx, DWORD edx, StackArgument<I>... args)
+		{
+			const auto result = Original(ecx, edx, args...);
+
+			if (const auto pEntry = reinterpret_cast<const VoxelCacheStruct*>(result))
+			{
+				if (VoxelSamples::IsStored(pEntry->Buffer))
+				{
+					Finish();
+					VoxelSamples::Remove(pEntry->Buffer);
+				}
+
+				VoxelSamples::Store(pEntry->Buffer);
+			}
+
+			return result;
+		}
+
+		static DWORD __fastcall AfterFlush(DWORD ecx, DWORD edx, StackArgument<I>... args)
+		{
+			Finish();
+			VoxelSamples::RemoveAll();
 			return Original(ecx, edx, args...);
 		}
 
@@ -794,6 +1017,18 @@ namespace ThreadedDrawingImpl
 
 	template<DWORD address, size_t stackArguments>
 	using CallSite = Call<address, std::make_index_sequence<stackArguments>>;
+
+	bool SamplingInstalled = false;
+	bool IsCacheable = false; // otherwise the game builds the picture again in every frame
+
+	float* __fastcall RenderVoxel(float* result)
+	{
+		if (IsCacheable && Enabled && IsGameThread())
+			return VoxelSamples::Render(result);
+
+		VoxelSamples::DiscardCurrent();
+		return reinterpret_cast<float*(__fastcall*)(float*)>(0x754510)(result);
+	}
 
 	bool IsUnchanged()
 	{
@@ -844,15 +1079,15 @@ void ThreadedDrawing::Install(int threads)
 	// Sprites from SHP files, cached voxel pictures, and pictures that were just put together in memory.
 	CallSite<0x4AF1BF, 13>::Install(&CallSite<0x4AF1BF, 13>::Sprite);
 	CallSite<0x4AF269, 10>::Install(&CallSite<0x4AF269, 10>::Sprite);
-	CallSite<0x707736, 13>::Install(&CallSite<0x707736, 13>::Sprite);
+	CallSite<0x707736, 13>::Install(&CallSite<0x707736, 13>::CachedVoxel);
 	CallSite<0x4AF323, 10>::Install(&CallSite<0x4AF323, 10>::TemporarySprite);
 	CallSite<0x73B377, 10>::Install(&CallSite<0x73B377, 10>::TemporarySprite);
 	CallSite<0x73B3E5, 10>::Install(&CallSite<0x73B3E5, 10>::TemporarySprite);
 	CallSite<0x73B446, 10>::Install(&CallSite<0x73B446, 10>::TemporarySprite);
 
 	// These throw away the cached voxel pictures when the cache is full.
-	CallSite<0x706AE0, 0>::Install(&CallSite<0x706AE0, 0>::AfterFinish);
-	CallSite<0x706E38, 0>::Install(&CallSite<0x706E38, 0>::AfterFinish);
+	CallSite<0x706AE0, 0>::Install(&CallSite<0x706AE0, 0>::AfterFlush);
+	CallSite<0x706E38, 0>::Install(&CallSite<0x706E38, 0>::AfterFlush);
 
 	const auto wrapper = GetModuleHandleA("ddraw.dll");
 	IsScreenInMemory = wrapper && GetProcAddress(wrapper, "GameHandlesClose") && GetProcAddress(wrapper, "pvBmpBits");
@@ -872,6 +1107,52 @@ void ThreadedDrawing::Install(int threads)
 	Installed = true;
 	Enabled = true;
 	Debug::Log("[ThreadedDrawing] Installed.\n");
+}
+
+DEFINE_HOOK(0x706640, TechnoClass_DrawVoxel_Supersampling, 0x5)
+{
+	using namespace ThreadedDrawingImpl;
+
+	if (SamplingInstalled)
+	{
+		GET(TechnoClass*, pThis, ECX);
+		GET_STACK(const int, key, 0xC);
+		GET_STACK(const void*, pCache, 0x10);
+
+		VoxelSamples::DiscardCurrent();
+		IsCacheable = key != -1 && pCache && !pThis->GetTechnoType()->DisableVoxelCache;
+	}
+
+	return 0;
+}
+
+void ThreadedDrawing::InstallVoxelSupersampling()
+{
+	using namespace ThreadedDrawingImpl;
+
+	if (!Installed || SamplingInstalled)
+		return;
+
+	for (const DWORD address : { 0x706FEF, 0x707235, 0x706A11, 0x706AFD, 0x706D52, 0x706E51 })
+	{
+		if (*reinterpret_cast<const byte*>(address) != 0xE8)
+		{
+			Debug::Log("[ThreadedDrawing] No voxel supersampling: the code at 0x%X is already replaced.\n", address);
+			return;
+		}
+	}
+
+	Patch::Apply_CALL(0x706FEF, &RenderVoxel);
+	CallSite<0x707235, 11>::Install(&CallSite<0x707235, 11>::FreshVoxel);
+	// Vehicles, twice because the game tries again after emptying a full cache, and shadows, which have no samples
+	// but can take the place of a picture that had them.
+	CallSite<0x706A11, 2>::Install(&CallSite<0x706A11, 2>::StoreVoxel);
+	CallSite<0x706AFD, 2>::Install(&CallSite<0x706AFD, 2>::StoreVoxel);
+	CallSite<0x706D52, 2>::Install(&CallSite<0x706D52, 2>::StoreShadow);
+	CallSite<0x706E51, 2>::Install(&CallSite<0x706E51, 2>::StoreShadow);
+
+	SamplingInstalled = true;
+	Debug::Log("[ThreadedDrawing] Voxel supersampling installed.\n");
 }
 
 void ThreadedDrawing::SetEnabled(bool enabled)
