@@ -555,7 +555,7 @@ HideShakeEffects=false       ; boolean
 
 ### Fast game logic
 
-- Some frequently used parts of the game logic are replaced by faster code: the height of the ground at a position, sorting objects by their position on the screen, the search for units that AI teams can recruit, the search for a path to a destination that is walled in and the choice of a position to attack from. The results are exactly the same, so it can be used in multiplayer even if other players do not use it. It can be turned off with `FastGameLogic=false`, for example to compare.
+- Some frequently used parts of the game logic are replaced by faster code: the height of the ground at a position, sorting objects by their position on the screen, the search for units that AI teams can recruit, the search for a path to a destination that is walled in, the choice of a position to attack from and the search for the nearest dock for an aircraft that is shot down or loses its airfield. The results are exactly the same, so it can be used in multiplayer even if other players do not use it. It can be turned off with `FastGameLogic=false`, for example to compare.
 
 In `RA2MD.INI`:
 ```ini

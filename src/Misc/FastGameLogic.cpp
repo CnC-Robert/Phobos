@@ -1,8 +1,11 @@
 #include "FastGameLogic.h"
 
+#include <AircraftClass.h>
 #include <AStarClass.h>
+#include <BuildingClass.h>
 #include <CellClass.h>
 #include <FootClass.h>
+#include <HouseClass.h>
 #include <MapClass.h>
 #include <TeamClass.h>
 #include <TubeClass.h>
@@ -10,6 +13,9 @@
 
 #include <Utilities/Debug.h>
 #include <Utilities/Patch.h>
+
+#include <algorithm>
+#include <vector>
 
 #include <xmmintrin.h>
 
@@ -565,6 +571,150 @@ namespace ApproachRoutes
 	}
 }
 
+// An aircraft that loses its airfield or is shot down looks for the nearest building of its owner that has a free place
+// close to it. The original searches for a place each time it finds a building that is nearer than those before it. Such
+// a search can take a millisecond, and longest where there is none. This starts with the nearest building instead, so the
+// first place found is the result. Places only depend on the map and the current frame, so the order does not matter.
+namespace NearestDock
+{
+	constexpr DWORD Find = 0x41A160;
+	constexpr byte Expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xE4, 0xF8, 0x83, 0xEC, 0x50, 0x53, 0x55, 0x56, 0x57, 0x8B, 0xF9 };
+
+	struct Candidate
+	{
+		int Distance;
+		int Index;
+		TechnoClass* Techno;
+
+		// The first one of those at the same distance is used.
+		bool operator<(const Candidate& other) const
+		{
+			return this->Distance != other.Distance ? this->Distance > other.Distance : this->Index > other.Index;
+		}
+	};
+
+	std::vector<Candidate> Candidates;
+
+	int GetDistance(TechnoClass* pFrom, TechnoClass* pTo)
+	{
+		const auto to = pTo->GetCoords();
+		const auto from = pFrom->GetCoords();
+		const CoordStruct difference = { from.X - to.X, from.Y - to.Y, from.Z - to.Z };
+		return reinterpret_cast<int(__thiscall*)(const CoordStruct*)>(0x41C380)(&difference);
+	}
+
+	// Whether the search below finds anything. It checks every cell at most 31 cells away if it does not, which happens for
+	// each building without a way out next to it. The zone of a cell has to be the right one and is quick to look up, so that
+	// comes first here.
+	bool HasPlace(const CellStruct& position, int zone, int size)
+	{
+		auto& map = MapClass::Instance;
+		const auto pZones = map.MovementZoneIds[static_cast<int>(MovementZone::Normal)];
+		const int rowSize = map.MapRect.Width + map.MapRect.Height + 1;
+		const int range = std::min(map.MapRect.Width + map.MapRect.Height, 32) - 1;
+
+		for (int y = position.Y - range; y <= position.Y + range; ++y)
+		{
+			for (int x = position.X - range; x <= position.X + range; ++x)
+			{
+				CellStruct cell = { static_cast<short>(x), static_cast<short>(y) };
+				const int index = std::clamp(cell.X + cell.Y * rowSize, 0, map.ZoneCellCount - 1);
+
+				if (pZones[map.LevelAndPassability[index].ZoneArrayIndex] != zone)
+					continue;
+
+				if (reinterpret_cast<bool(__thiscall*)(MapClass*, CellClass*, bool)>(0x578540)(&map, map.GetCellAt(cell), true)
+					&& reinterpret_cast<bool(__stdcall*)(CellStruct*, int, int, SpeedType, int, MovementZone, int, bool, bool)>(0x56E7C0)
+						(&cell, size, size, SpeedType::Foot, zone, MovementZone::Normal, -1, false, false))
+				{
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	CellStruct FindPlace(const CellStruct& position, int size)
+	{
+		auto& map = MapClass::Instance;
+		const int zone = map.GetMovementZoneType(position, MovementZone::Normal, false);
+
+		// These two mean that any zone will do.
+		if (zone != -1 && zone != 0xFFFF && !HasPlace(position, zone, size))
+			return *reinterpret_cast<const CellStruct*>(0xABD480); // what the search returns as well
+
+		return map.NearByLocation(position, SpeedType::Foot, zone, MovementZone::Normal, false, size, size, false, false, false, true, CellStruct::Empty, false, false);
+	}
+
+	// Returns the distance to the nearest one with a free place, or -1 if there is none.
+	int FindNearest(CellStruct& place, int size)
+	{
+		std::make_heap(Candidates.begin(), Candidates.end());
+
+		while (!Candidates.empty())
+		{
+			std::pop_heap(Candidates.begin(), Candidates.end());
+			const auto nearest = Candidates.back();
+			Candidates.pop_back();
+			const auto found = FindPlace(nearest.Techno->GetMapCoords(), size);
+
+			if (found != *reinterpret_cast<const CellStruct*>(0x889E68))
+			{
+				place = found;
+				return nearest.Distance;
+			}
+		}
+
+		return -1;
+	}
+
+	CellClass* __fastcall FindNearestDock(AircraftClass* pThis)
+	{
+		auto& map = MapClass::Instance;
+		CellStruct place = CellStruct::Empty;
+		Candidates.clear();
+
+		if (pThis->Type->Dock.Count > 0)
+		{
+			const auto pDock = pThis->Type->Dock.Items[0];
+			const auto& buildings = pThis->Owner->Buildings;
+
+			for (int i = 0; i < buildings.Count; ++i)
+			{
+				const auto pBuilding = buildings.Items[i];
+
+				if (!pBuilding || pBuilding->InLimbo)
+					continue;
+
+				const int distance = GetDistance(pThis, pBuilding);
+				Candidates.push_back({ pBuilding->Type == pDock ? distance / 4 : distance, i, pBuilding });
+			}
+
+			const int distance = FindNearest(place, 3);
+
+			if (distance != -1)
+				return map.GetCellAt(distance < 256 ? FindPlace(pThis->GetMapCoords(), 1) : place);
+		}
+
+		Candidates.clear();
+		const auto& objects = ObjectClass::Array;
+
+		for (int i = 0; i < objects.Count; ++i)
+		{
+			const auto pTechno = abstract_cast<TechnoClass*, true>(objects.Items[i]);
+
+			if (pTechno && !pTechno->InLimbo && pTechno->Owner == pThis->Owner && pTechno != pThis)
+				Candidates.push_back({ GetDistance(pThis, pTechno), i, pTechno });
+		}
+
+		if (FindNearest(place, 1) != -1)
+			return map.GetCellAt(place);
+
+		return map.GetCellAt(pThis->Location);
+	}
+}
+
 void FastGameLogic::ForgetApproachRoutes()
 {
 	ApproachRoutes::RouteCount = 0;
@@ -637,6 +787,11 @@ void FastGameLogic::Install()
 	{
 		Debug::Log("[FastGameLogic] The code for approaching a target is not as expected and is not replaced.\n");
 	}
+
+	if (matches(NearestDock::Find, NearestDock::Expected))
+		Patch::Apply_LJMP(NearestDock::Find, &NearestDock::FindNearestDock);
+	else
+		Debug::Log("[FastGameLogic] The code for finding the nearest dock is not as expected and is not replaced.\n");
 
 	Debug::Log("[FastGameLogic] Installed.\n");
 }
