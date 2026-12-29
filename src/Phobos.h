@@ -97,6 +97,7 @@ public:
 		static bool RealTimeTimers;
 		static bool RealTimeTimers_Adaptive;
 		static int CampaignDefaultGameSpeed;
+		static bool MatchGameSpeedToScreen;
 		static bool SkirmishUnlimitedColors;
 		static bool ShowDesignatorRange;
 		static bool ShowPowerPlantEnhancerRange;

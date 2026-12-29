@@ -181,6 +181,7 @@ FastSpriteDrawing=true           ; boolean
 FastOreSparkles=true             ; boolean
 FastGameLogic=true               ; boolean
 CampaignDefaultGameSpeed=4       ; integer
+MatchGameSpeedToScreen=false     ; boolean
 ShowBriefing=true                ; boolean
 DigitalDisplay.Enable=false      ; boolean
 ShowDesignatorRange=false        ; boolean
@@ -2033,6 +2034,7 @@ PreserveCSFWhitespace=false      ; boolean
 - [Fast sprite drawing](User-Interface.md#fast-sprite-drawing) (by Robert)
 - [Fast ore sparkles](User-Interface.md#fast-ore-sparkles) (by Robert)
 - [Fast game logic](User-Interface.md#fast-game-logic) (by Robert)
+- [Matching the game speed to the screen](User-Interface.md#matching-the-game-speed-to-the-screen) (by Robert)
 - [Frame profiler](Miscellanous.md#frame-profiler) (by Robert)
 - [Customized transport plane for teams](AI-Scripting-and-Mapping.md#customized-transport-plane-for-teams) (by FlyStar)
 - [Modify ammo on impact](New-or-Enhanced-Logics.md#modify-ammo-on-impact) (by FS-21)

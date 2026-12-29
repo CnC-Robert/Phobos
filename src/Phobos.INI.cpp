@@ -63,6 +63,7 @@ int Phobos::Config::MessageDisplayInCenter_RecordsCount = 12;
 bool Phobos::Config::RealTimeTimers = false;
 bool Phobos::Config::RealTimeTimers_Adaptive = false;
 int Phobos::Config::CampaignDefaultGameSpeed = 2;
+bool Phobos::Config::MatchGameSpeedToScreen = false;
 bool Phobos::Config::SkirmishUnlimitedColors = false;
 bool Phobos::Config::ShowDesignatorRange = false;
 bool Phobos::Config::ShowPowerPlantEnhancerRange = false;
@@ -153,6 +154,8 @@ DEFINE_HOOK(0x5FACDF, OptionsClass_LoadSettings_LoadPhobosSettings, 0x5)
 			CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler.CompareThreadedDrawing", false),
 			CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FrameProfiler.SyncCheck", false));
 	}
+
+	Phobos::Config::MatchGameSpeedToScreen = CCINIClass::INI_RA2MD.ReadBool(phobosSection, "MatchGameSpeedToScreen", false);
 
 	// Custom game speeds, 6 - i so that GS6 is index 0, just like in the engine
 	Phobos::Config::CampaignDefaultGameSpeed = 6 - CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "CampaignDefaultGameSpeed", 4);

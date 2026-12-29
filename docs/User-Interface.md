@@ -583,6 +583,19 @@ In `RA2MD.INI`:
 FastSpriteDrawing=true  ; boolean
 ```
 
+### Matching the game speed to the screen
+
+- The game measures its speed in steps of 16 ms, so at 60 FPS it actually makes 62.5 frames per second. A 60 Hz screen skips one of them every 0.4 seconds, which is visible as a small, regular jolt while scrolling. With `MatchGameSpeedToScreen=true` the game waits for the refreshes of the screen instead. On a 60 Hz screen it runs 4% slower as a result.
+  - It works best together with the vertical synchronization of the DirectDraw wrapper, for example `VSync=Yes` for ts-ddraw or `vsync=true` for cnc-ddraw.
+  - It only affects campaigns and skirmishes, and does nothing at the fastest game speed or with [custom game speeds](Miscellanous.md#single-player-game-speed).
+  - It has no effect if the game speed would have to change by more than 10% to match the screen, for example at 60 FPS on a 144 Hz screen. With several screens, the refresh rate that Windows reports for the desktop is used.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+MatchGameSpeedToScreen=false  ; boolean
+```
+
 ### Threaded drawing
 
 - Units, buildings and other sprites, and the finished ground below them, are drawn by several processor cores at the same time, while the game itself continues. The image is the same and the game logic is not affected, so it can be used in multiplayer even if other players do not use it.
