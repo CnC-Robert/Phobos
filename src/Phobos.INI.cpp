@@ -11,6 +11,7 @@
 #include "Misc/FastBlitters.h"
 #include "Misc/FastGameLogic.h"
 #include "Misc/FastOreSparkles.h"
+#include "Misc/FastRedraws.h"
 #include "Misc/FrameProfiler.h"
 #include "Misc/ThreadedDrawing.h"
 
@@ -143,6 +144,9 @@ DEFINE_HOOK(0x5FACDF, OptionsClass_LoadSettings_LoadPhobosSettings, 0x5)
 
 	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FastGameLogic", true))
 		FastGameLogic::Install();
+
+	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "FastRedraws", true))
+		FastRedraws::Install();
 
 	if (CCINIClass::INI_RA2MD.ReadBool(phobosSection, "ThreadedDrawing", true))
 		ThreadedDrawing::Install(CCINIClass::INI_RA2MD.ReadInteger(phobosSection, "ThreadedDrawing.Threads", 0));

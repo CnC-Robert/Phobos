@@ -180,6 +180,7 @@ ThreadedDrawing.Threads=0        ; integer
 FastSpriteDrawing=true           ; boolean
 FastOreSparkles=true             ; boolean
 FastGameLogic=true               ; boolean
+FastRedraws=true                 ; boolean
 CampaignDefaultGameSpeed=4       ; integer
 MatchGameSpeedToScreen=false     ; boolean
 ShowBriefing=true                ; boolean
@@ -2034,6 +2035,7 @@ PreserveCSFWhitespace=false      ; boolean
 - [Fast sprite drawing](User-Interface.md#fast-sprite-drawing) (by Robert)
 - [Fast ore sparkles](User-Interface.md#fast-ore-sparkles) (by Robert)
 - [Fast game logic](User-Interface.md#fast-game-logic) (by Robert)
+- [Fast redraws](User-Interface.md#fast-redraws) (by Robert)
 - [Matching the game speed to the screen](User-Interface.md#matching-the-game-speed-to-the-screen) (by Robert)
 - [Frame profiler](Miscellanous.md#frame-profiler) (by Robert)
 - [Customized transport plane for teams](AI-Scripting-and-Mapping.md#customized-transport-plane-for-teams) (by FlyStar)

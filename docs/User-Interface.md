@@ -573,6 +573,16 @@ In `RA2MD.INI`:
 FastOreSparkles=true  ; boolean
 ```
 
+### Fast redraws
+
+- The game draws the ground, the shroud and all buildings in view again each time a gap generator starts or stops and each time a building with a radar is lost, wherever that is on the map. At high resolutions this causes a short but visible stutter. This is now only done if the shroud in view can change. It can be turned off with `FastRedraws=false`, for example to compare.
+
+In `RA2MD.INI`:
+```ini
+[Phobos]
+FastRedraws=true  ; boolean
+```
+
 ### Fast sprite drawing
 
 - Units, buildings and other sprites are drawn by a faster routine that produces the same image. It can be turned off with `FastSpriteDrawing=false`, for example to compare.

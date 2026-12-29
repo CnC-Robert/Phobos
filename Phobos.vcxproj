@@ -253,6 +253,7 @@
     <ClCompile Include="src\Misc\FastBlitters.cpp" />
     <ClCompile Include="src\Misc\FastGameLogic.cpp" />
     <ClCompile Include="src\Misc\FastOreSparkles.cpp" />
+    <ClCompile Include="src\Misc\FastRedraws.cpp" />
     <ClCompile Include="src\Misc\ThreadedDrawing.cpp" />
     <ClCompile Include="src\Misc\FlyingStrings.cpp" />
     <ClCompile Include="src\Misc\FrameProfiler.cpp" />
@@ -421,6 +422,7 @@
     <ClInclude Include="src\Misc\FastBlitters.h" />
     <ClInclude Include="src\Misc\FastGameLogic.h" />
     <ClInclude Include="src\Misc\FastOreSparkles.h" />
+    <ClInclude Include="src\Misc\FastRedraws.h" />
     <ClInclude Include="src\Misc\ThreadedDrawing.h" />
     <ClInclude Include="src\Misc\FlyingStrings.h" />
     <ClInclude Include="src\Misc\FrameProfiler.h" />
