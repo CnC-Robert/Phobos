@@ -715,6 +715,49 @@ namespace NearestDock
 	}
 }
 
+// Each time a wall is placed or destroyed, the game divides the whole map into zones again. A piece of wall changes several
+// cells and asks for that more than once, usually with nothing changed in between. The zones only depend on the
+// passability and height of the cells and on the bridges. If those and the zones are still the same as after the last time
+// in this frame, it is skipped.
+namespace ZoneUpdate
+{
+	constexpr DWORD Update = 0x56C510;
+	constexpr DWORD Calls[] = { 0x56D516, 0x56D659 };
+
+	std::vector<CellLevelPassabilityStruct> LastCells;
+	std::vector<ZoneConnectionClass> LastConnections;
+	const void* LastZones[13];
+	int LastFrame = -1;
+	int LastResult = 0;
+
+	template <typename T>
+	bool IsSame(const std::vector<T>& last, const T* pItems, int count)
+	{
+		return static_cast<int>(last.size()) == count && !memcmp(last.data(), pItems, count * sizeof(T));
+	}
+
+	int __fastcall UpdateOnce(MapClass* pMap)
+	{
+		static_assert(sizeof(LastZones) == sizeof(pMap->MovementZoneIds));
+		const auto pConnections = &pMap->ZoneConnections;
+
+		if (LastFrame == Unsorted::CurrentFrame
+			&& !memcmp(LastZones, pMap->MovementZoneIds, sizeof(LastZones))
+			&& IsSame(LastConnections, pConnections->Items, pConnections->Count)
+			&& IsSame(LastCells, pMap->LevelAndPassability, pMap->ZoneCellCount))
+		{
+			return LastResult;
+		}
+
+		LastResult = reinterpret_cast<int(__thiscall*)(MapClass*)>(Update)(pMap);
+		LastFrame = Unsorted::CurrentFrame;
+		memcpy(LastZones, pMap->MovementZoneIds, sizeof(LastZones));
+		LastConnections.assign(pConnections->Items, pConnections->Items + pConnections->Count);
+		LastCells.assign(pMap->LevelAndPassability, pMap->LevelAndPassability + pMap->ZoneCellCount);
+		return LastResult;
+	}
+}
+
 void FastGameLogic::ForgetApproachRoutes()
 {
 	ApproachRoutes::RouteCount = 0;
@@ -792,6 +835,12 @@ void FastGameLogic::Install()
 		Patch::Apply_LJMP(NearestDock::Find, &NearestDock::FindNearestDock);
 	else
 		Debug::Log("[FastGameLogic] The code for finding the nearest dock is not as expected and is not replaced.\n");
+
+	if (isCall(ZoneUpdate::Calls[0], ZoneUpdate::Update) && isCall(ZoneUpdate::Calls[1], ZoneUpdate::Update))
+	{
+		for (const auto call : ZoneUpdate::Calls)
+			Patch::Apply_CALL(call, &ZoneUpdate::UpdateOnce);
+	}
 
 	Debug::Log("[FastGameLogic] Installed.\n");
 }
