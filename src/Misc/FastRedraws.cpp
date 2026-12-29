@@ -10,6 +10,10 @@
 #include <Utilities/Macro.h>
 #include <Utilities/Patch.h>
 
+#include <utility>
+
+#include <xmmintrin.h>
+
 // A full redraw draws the ground, the shroud and all buildings in view again, which takes tens of milliseconds at high
 // resolutions. The game does that for the whole view each time a gap generator starts or stops, and each time a building
 // with a radar is lost, wherever that is on the map.
@@ -85,6 +89,145 @@ namespace FastRedrawsImpl
 	}
 }
 
+// Every 120 frames the game checks for every cell of the map which part of the shroud belongs on it. Most of the time was
+// spent waiting for memory, because the cells are all over the place. This does the same, but asks for them in advance and
+// only checks the neighbors in detail if one of them is under the shroud.
+namespace ShroudCheckImpl
+{
+	constexpr DWORD CheckCall = 0x55B2AD;
+	constexpr DWORD CheckOriginal = 0x578100;
+
+	// In the same order as MapClass::CellIteratorNext, which goes over the map in diagonal rows.
+	class Iterator
+	{
+	public:
+		Iterator() : X { 1 }, Y { MapClass::Instance.MapRect.Width }, Left { Y - 1 }, Position { X + (Y << 9) }
+		{ }
+
+		int GetPosition() const
+		{
+			return this->Position;
+		}
+
+		void Next()
+		{
+			if (this->Left)
+			{
+				--this->Left;
+				++this->X;
+				--this->Y;
+				this->Position -= 511;
+				return;
+			}
+
+			const int width = MapClass::Instance.MapRect.Width;
+			std::swap(this->X, this->Y);
+
+			if ((this->X - width + this->Y - 1) & 1)
+			{
+				++this->Y;
+				this->Left = width - 1;
+			}
+			else
+			{
+				++this->X;
+				this->Left = width - 2;
+			}
+
+			this->Position = this->X + (this->Y << 9);
+		}
+
+	private:
+		int X;
+		int Y;
+		int Left;
+		int Position;
+	};
+
+	void Prefetch(int position)
+	{
+		if (position < 0 || position >= MapClass::MaxCells)
+			return;
+
+		if (const auto pCell = MapClass::Instance.Cells.Items[position])
+		{
+			_mm_prefetch(reinterpret_cast<const char*>(&pCell->Visibility), _MM_HINT_T0);
+			_mm_prefetch(reinterpret_cast<const char*>(&pCell->Flags), _MM_HINT_T0);
+		}
+	}
+
+	void ShowChange(CellClass* pCell)
+	{
+		pCell->VisibilityChanged = true;
+		TacticalClass::Instance->RegisterCellAsVisible(pCell);
+
+		if (pCell->Visibility == -2)
+			reinterpret_cast<void(__thiscall*)(MapClass*, CellClass*, HouseClass*, bool)>(0x5865F0)(&MapClass::Instance, pCell, HouseClass::CurrentPlayer, true);
+	}
+
+	char GetVisibility(CellClass* const* ppCell, int position)
+	{
+		constexpr int Neighbors[] = { -513, -512, -511, -1, 1, 511, 512, 513 };
+		constexpr int Clear = 0x8;
+		constexpr int ClearOrEdge = 0x18;
+		const int flags = static_cast<int>((*ppCell)->AltFlags);
+
+		if (!(flags & ClearOrEdge))
+			return -2;
+
+		if (!(flags & Clear))
+			return -1;
+
+		if (position >= 513 && position < MapClass::MaxCells - 513)
+		{
+			bool allClear = true;
+
+			for (const int neighbor : Neighbors)
+			{
+				const auto pNeighbor = ppCell[neighbor];
+				allClear = allClear && pNeighbor && (static_cast<int>(pNeighbor->AltFlags) & Clear);
+			}
+
+			if (allClear)
+				return *reinterpret_cast<const char*>(0x7F4194);
+		}
+
+		const CellStruct coords = { static_cast<short>(position & 511), static_cast<short>(position >> 9) };
+		return static_cast<char>(reinterpret_cast<int(__thiscall*)(TacticalClass*, const CellStruct*, bool)>(0x6D8700)(TacticalClass::Instance, &coords, false));
+	}
+
+	void __fastcall Check(MapClass* pMap)
+	{
+		constexpr int Ahead = 511 * 8;
+		const auto cells = pMap->Cells.Items;
+
+		for (Iterator it; const auto pCell = cells[it.GetPosition()]; it.Next())
+		{
+			Prefetch(it.GetPosition() - Ahead);
+			auto& flags = reinterpret_cast<DWORD&>(pCell->Flags);
+
+			if (flags & 0x20)
+			{
+				reinterpret_cast<DWORD&>(pCell->AltFlags) &= ~0x18u;
+				flags &= ~0x23u;
+				ShowChange(pCell);
+			}
+		}
+
+		for (Iterator it; const auto pCell = cells[it.GetPosition()]; it.Next())
+		{
+			Prefetch(it.GetPosition() - Ahead + 513);
+			const char visibility = GetVisibility(cells + it.GetPosition(), it.GetPosition());
+
+			if (visibility != pCell->Visibility)
+			{
+				pCell->Visibility = visibility;
+				ShowChange(pCell);
+			}
+		}
+	}
+}
+
 // Before the sidebar is drawn, which is told whether it has to be drawn completely.
 DEFINE_HOOK(0x4F44EE, GScreenClass_Render_RedrawSidebar, 0x6)
 {
@@ -140,6 +283,9 @@ void FastRedraws::Install()
 		else
 			Debug::Log("[FastRedraws] The code for lost radars is not as expected and is not replaced.\n");
 	}
+
+	if (isBranch(ShroudCheckImpl::CheckCall, 0xE8, ShroudCheckImpl::CheckOriginal))
+		Patch::Apply_CALL(ShroudCheckImpl::CheckCall, &ShroudCheckImpl::Check);
 
 	Debug::Log("[FastRedraws] Installed.\n");
 }

@@ -575,7 +575,7 @@ FastOreSparkles=true  ; boolean
 
 ### Fast redraws
 
-- The game draws the ground, the shroud and all buildings in view again each time a gap generator starts or stops and each time a building with a radar is lost, wherever that is on the map. At high resolutions this causes a short but visible stutter. This is now only done if the shroud in view can change. The radar is updated once per frame, even if several gap generators start or stop at the same time. It can be turned off with `FastRedraws=false`, for example to compare.
+- The game draws the ground, the shroud and all buildings in view again each time a gap generator starts or stops and each time a building with a radar is lost, wherever that is on the map. At high resolutions this causes a short but visible stutter. This is now only done if the shroud in view can change. The radar is updated once per frame, even if several gap generators start or stop at the same time. The regular check of the shroud on the whole map is faster and has the same result. It can be turned off with `FastRedraws=false`, for example to compare.
 
 In `RA2MD.INI`:
 ```ini
