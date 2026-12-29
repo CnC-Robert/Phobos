@@ -24,7 +24,12 @@ namespace FastRedrawsImpl
 	constexpr DWORD AresRadarLostJump = 0x137D5;
 	constexpr DWORD AresRequestRedraw = 0x132F0;
 
+	constexpr DWORD UpdateRadar = 0x657CE0;
+	constexpr DWORD CreateGapRadarCall = 0x6FB44B;
+	constexpr DWORD DeleteGapRadarCall = 0x6FB728;
+
 	bool SidebarRequested = false;
+	bool RadarRequested = false;
 
 	void __fastcall RedrawSidebar(MapClass*, void*, GScreenClass::RedrawMode)
 	{
@@ -62,6 +67,13 @@ namespace FastRedrawsImpl
 			RedrawSidebar(pMap, nullptr, mode);
 	}
 
+	// Draws every pixel of the radar again. If the power fails, all gap generators of a player stop in the same frame, and
+	// each of them did this.
+	void __fastcall RequestRadar(MapClass*)
+	{
+		RadarRequested = true;
+	}
+
 	// The gap generator is in esi at both places.
 	__declspec(naked) void GapChanged()
 	{
@@ -76,6 +88,12 @@ namespace FastRedrawsImpl
 // Before the sidebar is drawn, which is told whether it has to be drawn completely.
 DEFINE_HOOK(0x4F44EE, GScreenClass_Render_RedrawSidebar, 0x6)
 {
+	if (FastRedrawsImpl::RadarRequested)
+	{
+		FastRedrawsImpl::RadarRequested = false;
+		reinterpret_cast<void(__thiscall*)(MapClass*)>(FastRedrawsImpl::UpdateRadar)(&MapClass::Instance);
+	}
+
 	if (FastRedrawsImpl::SidebarRequested)
 	{
 		FastRedrawsImpl::SidebarRequested = false;
@@ -102,6 +120,12 @@ void FastRedraws::Install()
 	else
 	{
 		Debug::Log("[FastRedraws] The code for gap generators is not as expected and is not replaced.\n");
+	}
+
+	if (isBranch(CreateGapRadarCall, 0xE8, UpdateRadar) && isBranch(DeleteGapRadarCall, 0xE8, UpdateRadar))
+	{
+		Patch::Apply_CALL(CreateGapRadarCall, &RequestRadar);
+		Patch::Apply_CALL(DeleteGapRadarCall, &RequestRadar);
 	}
 
 	if (isBranch(RadarLostCall, 0xE8, RequestRedraw))
