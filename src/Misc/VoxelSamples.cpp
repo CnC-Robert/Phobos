@@ -1,4 +1,5 @@
 #include "VoxelSamples.h"
+#include "VoxelRasterizer.h"
 
 #include <cstring>
 #include <memory>
@@ -10,17 +11,43 @@ namespace VoxelSamples
 	// What the game prepares for every part of a model at 0x7540F0
 	struct Section
 	{
-		DWORD unknown_0[10];
+		const DWORD* Library;
+		int Header;
+		int Limb;
+		int NearestCorner;
+		float Minimum[3];
+		float Maximum[3];
 		float Corners[8][3];
 	};
 	static_assert(sizeof(Section) == 136);
 
-	static Section* const Sections = reinterpret_cast<Section*>(0xB2D958);
-	static const int& SectionCount = *reinterpret_cast<const int*>(0xB2D820);
-	static const BOOL& UsesDepth = *reinterpret_cast<const BOOL*>(0xB43180);
-	static byte* const DepthBuffer = reinterpret_cast<byte*>(0xB1D5E0);
+	// The part of a voxel file that describes one section, its offsets are pointers in memory.
+	struct SectionInfo
+	{
+		const int* SpanStarts;
+		const int* SpanEnds;
+		const byte* SpanData;
+		byte unknown_C[148];
+		byte SizeX;
+		byte SizeY;
+		byte SizeZ;
+		byte NormalsMode;
+	};
+	static_assert(sizeof(SectionInfo) == 164);
 
-	constexpr int MaxSections = 32;
+	static Section* const Sections = reinterpret_cast<Section*>(0xB2D958);
+	static const Section* const* const SortedSections = reinterpret_cast<const Section* const*>(0xB2D824); // farthest first
+	static const int& SectionCount = *reinterpret_cast<const int*>(0xB2D820);
+	static const float* const ModelMinimum = reinterpret_cast<const float*>(0xB2D5E0);
+	static const float* const ModelMaximum = reinterpret_cast<const float*>(0xB2D948);
+	static const BOOL& UsesDepth = *reinterpret_cast<const BOOL*>(0xB43180);
+	static const BOOL& UsesShades = *reinterpret_cast<const BOOL*>(0xB43184);
+	static const byte* const NormalToShade = reinterpret_cast<const byte*>(0xB45990);
+	static const byte* const ShadeTable = reinterpret_cast<const byte*>(0xB41178);
+
+	constexpr int MaxSections = 64;
+
+	static VoxelRasterizer::Rasterizer<Scale> Rasterizer; // only the game thread uses it
 
 	struct Stored
 	{
@@ -33,80 +60,78 @@ namespace VoxelSamples
 	static Picture Current;
 	static bool HasCurrent = false;
 
-	static void CopyOut(byte* target, const Picture& picture)
+	// Draws the model that the game has just prepared and drawn, in the same place.
+	template<int scale>
+	static void DrawModel(VoxelRasterizer::Rasterizer<scale>& rasterizer, const Picture& area)
 	{
-		for (int y = 0; y < picture.Height; ++y)
-			memcpy(target + y * picture.Width, Buffer + (picture.Y + y) * BufferPitch + picture.X, picture.Width);
+		rasterizer.Begin(area.X, area.Y, area.Width, area.Height);
+
+		// The game always puts the middle of the model in the middle of the buffer.
+		float offset[3];
+		for (int i = 0; i < 3; ++i)
+			offset[i] = (i < 2 ? BufferPitch / 2 : 0) - (ModelMinimum[i] + ModelMaximum[i]) * 0.5f;
+
+		for (int i = 0; i < SectionCount; ++i)
+		{
+			const auto& section = *SortedSections[i];
+			const auto header = reinterpret_cast<const int*>(section.Library[4]) + 3 * section.Header;
+			const auto& info = reinterpret_cast<const SectionInfo*>(section.Library[5])[section.Limb + *header];
+
+			if (!info.SizeX || !info.SizeY || !info.SizeZ)
+				continue;
+
+			VoxelRasterizer::Section target;
+			target.SpanStarts = info.SpanStarts;
+			target.SpanData = info.SpanData;
+			target.SizeX = info.SizeX;
+			target.SizeY = info.SizeY;
+			target.SizeZ = info.SizeZ;
+			target.HasNormals = info.NormalsMode != 0;
+
+			const auto& origin = section.Corners[2];
+			for (int axis = 0; axis < 3; ++axis)
+			{
+				target.Origin[axis] = origin[axis] + offset[axis];
+				target.AxisX[axis] = (section.Corners[1][axis] - origin[axis]) / info.SizeX;
+				target.AxisY[axis] = (section.Corners[3][axis] - origin[axis]) / info.SizeY;
+				target.AxisZ[axis] = (section.Corners[6][axis] - origin[axis]) / info.SizeZ;
+			}
+
+			rasterizer.Draw(target, UsesDepth ? 0 : i, NormalToShade, UsesShades ? ShadeTable : nullptr);
+		}
 	}
 
 	float* __fastcall Render(float* result)
 	{
-		using Function = float*(__fastcall*)(float*);
-		const auto original = reinterpret_cast<Function>(0x754510);
-
 		HasCurrent = false;
-		original(result);
+		reinterpret_cast<float*(__fastcall*)(float*)>(0x754510)(result);
 
 		const auto area = reinterpret_cast<const int*>(result) + 2;
 		Current.X = area[0];
 		Current.Y = area[1];
 		Current.Width = area[2];
 		Current.Height = area[3];
-		const int sections = SectionCount;
 
-		if (sections <= 0 || sections > MaxSections || Current.X < 0 || Current.Y < 0 || Current.Width <= 0 || Current.Height <= 0
+		if (SectionCount <= 0 || SectionCount > MaxSections || Current.X < 0 || Current.Y < 0 || Current.Width <= 0 || Current.Height <= 0
 			|| Current.X + Current.Width > BufferPitch || Current.Y + Current.Height > BufferPitch)
 		{
 			return result; // too large for the buffer
 		}
 
 		const int size = Current.Width * Current.Height;
-		if (static_cast<int>(CurrentData.size()) < size * (Count + 1))
-			CurrentData.resize(size * (Count + 1));
+		if (static_cast<int>(CurrentData.size()) < size * Count)
+			CurrentData.resize(size * Count);
 
-		const auto normal = CurrentData.data() + size * Count;
-		CopyOut(normal, Current);
-
-		static float corners[MaxSections][8][3];
-		for (int i = 0; i < sections; ++i)
-			memcpy(corners[i], Sections[i].Corners, sizeof(corners[i]));
-
-		// Every sample has its own row and column, which smooths nearly horizontal and vertical edges best.
-		static constexpr float offsets[Count][2] = { { -0.125f, -0.375f }, { 0.375f, -0.125f }, { -0.375f, 0.125f }, { 0.125f, 0.375f } };
+		DrawModel(Rasterizer, Current);
 
 		for (int sample = 0; sample < Count; ++sample)
 		{
-			for (int y = Current.Y; y < Current.Y + Current.Height; ++y)
-			{
-				memset(Buffer + y * BufferPitch + Current.X, 0, Current.Width);
-
-				if (UsesDepth)
-					memset(DepthBuffer + y * BufferPitch + Current.X, 0, Current.Width);
-			}
-
-			for (int i = 0; i < sections; ++i)
-			{
-				for (int corner = 0; corner < 8; ++corner)
-				{
-					Sections[i].Corners[corner][0] = corners[i][corner][0] + offsets[sample][0];
-					Sections[i].Corners[corner][1] = corners[i][corner][1] + offsets[sample][1];
-				}
-			}
-
-			float unused[6];
-			original(unused); // the size and position come from numbers that were not changed
-
 			const auto data = CurrentData.data() + size * sample;
-			CopyOut(data, Current);
+			for (int y = 0; y < Current.Height; ++y)
+				Rasterizer.Read(data + y * Current.Width, Current.X, Current.Y + y, Current.Width, sample);
+
 			Current.Samples[sample] = data;
 		}
-
-		// The game still uses its own picture afterwards.
-		for (int i = 0; i < sections; ++i)
-			memcpy(Sections[i].Corners, corners[i], sizeof(corners[i]));
-
-		for (int y = 0; y < Current.Height; ++y)
-			memcpy(Buffer + (Current.Y + y) * BufferPitch + Current.X, normal + y * Current.Width, Current.Width);
 
 		HasCurrent = true;
 		return result;

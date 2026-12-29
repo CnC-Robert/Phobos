@@ -112,7 +112,7 @@ struct Model
 				std::vector<byte> run; while (z < sz && color(x, y, z)) run.push_back(static_cast<byte>(color(x, y, z++)));
 				any |= !run.empty();
 				Data.push_back(static_cast<byte>(skip)); Data.push_back(static_cast<byte>(run.size()));
-				for (byte c : run) { Data.push_back(c); Data.push_back(0); }
+				for (byte c : run) { Data.push_back(c); Data.push_back(byte(c == 4 ? 1 : 0)); }
 				Data.push_back(static_cast<byte>(run.size()));
 			}
 			if (any) { Starts.push_back(start); Ends.push_back(static_cast<int>(Data.size()) - 1); }
@@ -156,11 +156,13 @@ static void AddSection(Model& model, float ox, float oy, float oz, double yaw, f
 
 static Model* Hull; static Model* Turret;
 
-static void Prepare(double facing, double turret, float scale = 0.8f)
+enum { HullPart = 1, TurretPart = 2, AllParts = 3 };
+
+static void Prepare(double facing, double turret, float scale = 0.8f, int parts = AllParts)
 {
 	reinterpret_cast<int(*)()>(0x753E00)();
-	AddSection(*Hull, 0, 0, 0, facing, scale);
-	AddSection(*Turret, 5, 0, 10, facing + turret, scale);
+	if (parts & HullPart) AddSection(*Hull, 0, 0, 0, facing, scale);
+	if (parts & TurretPart) AddSection(*Turret, 5, 0, 10, facing + turret, scale);
 }
 
 // ---- Drawing ----
@@ -211,6 +213,46 @@ static void DrawFresh(float* shape, SpriteBlitter& blitter, int x, int y, WORD t
 	ThreadedDrawingImpl::IsFreshVoxel = true;
 	reinterpret_cast<Function>(0x4AF2A0)(&Target, palette, 0xB2D928, offset + 2, &position, &clip, 0, &blitter, 0, 0, 1000, tint, 0);
 	ThreadedDrawingImpl::IsFreshVoxel = false;
+}
+
+// ---- Vehicles, whose parts the game first puts together ----
+
+static byte VehiclePixels[256 * 256];
+static struct { DWORD vtable; int Width, Height, LockLevel, BytesPerPixel; void* Pixels; int Size; bool Allocated; } VehicleSurface;
+static SpriteBlitter VehicleCompressed, VehiclePlain;
+using VehicleSite = ThreadedDrawingImpl::CallSite<0x73B446, 10>;
+using UpperSite = ThreadedDrawingImpl::CallSite<0x73B377, 10>;
+
+static void DrawPart(VoxelCacheStruct* entry, float* shape, int x, int y)
+{
+	RectangleStruct clip { 0, 0, 256, 256 };
+
+	if (entry)
+	{
+		RectangleStruct to { x + entry->X, y + entry->Y, entry->Width, entry->Height }, all { 0, 0, entry->Width, entry->Height };
+		struct { DWORD vtable; int W, H, Lock, Bytes; void* Pixels; int Size; bool Allocated; } source { 0x7E2070, entry->Width, entry->Height, 0, 1, entry->Buffer, entry->Width * entry->Height, false };
+		CachedSite::CachedVoxel(DWORD(&VehicleSurface), DWORD(&clip), DWORD(&to), DWORD(&source), DWORD(&all), DWORD(&all), DWORD(&VehicleCompressed), 0, 0, 1000, 0, 0, 0, 0, 0);
+		return;
+	}
+
+	const auto offset = reinterpret_cast<const int*>(shape);
+	Point2D position { x + offset[0], y + offset[1] };
+	static byte palette[1024];
+	using Function = DWORD(__fastcall*)(void*, void*, DWORD, const void*, Point2D*, RectangleStruct*, int, SpriteBlitter*, int, int, int, int, int);
+	ThreadedDrawingImpl::IsFreshVoxel = true;
+	reinterpret_cast<Function>(0x4AF2A0)(&VehicleSurface, palette, 0xB2D928, offset + 2, &position, &clip, 0, &VehiclePlain, 0, 0, 1000, 0, 0);
+	ThreadedDrawingImpl::IsFreshVoxel = false;
+}
+
+// Draws an area of the vehicle surface, in two pieces if there is a split, like the game does for tall vehicles.
+static void DrawVehicle(RectangleStruct area, SpriteBlitter& blitter, int x, int y, int split = 0)
+{
+	RectangleStruct clip { 0, 0, Width, Height }, bounds { 0, 0, 256, 256 };
+	RectangleStruct upper { area.X, area.Y, area.Width, split }, upperTo { x + area.X - 128, y + area.Y - 128, area.Width, split };
+	RectangleStruct lower { area.X, area.Y + split, area.Width, area.Height - split }, lowerTo { upperTo.X, upperTo.Y + split, area.Width, area.Height - split };
+	if (split) UpperSite::TemporarySprite(DWORD(&Target), DWORD(&clip), DWORD(&upperTo), DWORD(&VehicleSurface), DWORD(&bounds), DWORD(&upper), DWORD(&blitter), 0, 0, 1000, 0, 0);
+	VehicleSite::Vehicle(DWORD(&Target), DWORD(&clip), DWORD(&lowerTo), DWORD(&VehicleSurface), DWORD(&bounds), DWORD(&lower), DWORD(&blitter), 0, 0, 1000, 0, 0);
+	memset(VehiclePixels, 0, sizeof(VehiclePixels)); // the game does this as well
 }
 
 static std::vector<WORD> Finished() { ThreadedDrawing::Finish(); return { Screen, Screen + Width * Height }; }
@@ -282,6 +324,15 @@ int __cdecl main(int count, char** arguments)
 	SpriteBlitter plain { FindVTable(".?AV?$BlitTransXlatAlphaZRead@"), palette, remapper };
 	SpriteBlitter plainWrite { FindVTable(".?AV?$BlitTransXlatAlphaZReadWrite@"), palette, remapper };
 
+	VehicleSurface = { 0x7E2070, 256, 256, 0, 1, VehiclePixels, 0x10000, false };
+	const DWORD vehicleSurface = DWORD(&VehicleSurface);
+	Write(0xB1D13C, &vehicleSurface, 4);
+	static byte vehicleColors[256]; // the game does not use the same numbers for all colors either
+	for (int i = 0; i < 256; ++i) vehicleColors[i] = byte(i);
+	vehicleColors[6] = 5;
+	VehicleCompressed = { 0x7E5B00, vehicleColors, remapper };
+	VehiclePlain = { 0x7E5B58, vehicleColors, remapper };
+
 	Model hull(44, 24, 10, [](int x, int y, int z) -> int
 	{
 		if (x - z * 2 < 0 || x > 43 - z / 2) return 0;
@@ -297,6 +348,11 @@ int __cdecl main(int count, char** arguments)
 		return z == 6 ? 2 : y == 0 || y == 13 ? 1 : 3;
 	});
 	Hull = &hull; Turret = &turret;
+
+	// Normals 0 to 3 of the model select one of these, the game does this for the direction of the light.
+	for (int i = 0; i < 256; ++i) reinterpret_cast<byte*>(0xB45990)[i] = byte(i % 32);
+	for (int shade = 0; shade < 32; ++shade) for (int i = 0; i < 256; ++i) reinterpret_cast<byte*>(0xB41178)[shade * 256 + i] = byte(i ? (i - 1 + shade) % 6 + 1 : 0);
+	*reinterpret_cast<BOOL*>(0xB43184) = TRUE; // as in the real game
 
 	ThreadedDrawing::Install(3);
 	ThreadedDrawing::InstallVoxelSupersampling();
@@ -408,6 +464,101 @@ int __cdecl main(int count, char** arguments)
 	IsCacheable = false; Prepare(1, 1); RenderVoxel(shape);
 	Check(!VoxelSamples::GetCurrent(), "pictures outside the cache are not sampled");
 
+	// Vehicles: every sample of the whole picture has to be what the game would have put together from those of the parts
+	Write(0x887468, cache + 2, 4); VoxelSamples::RemoveAll();
+	bool vehicle = true, vehicleSmooth = false, vehicleDepth = true, splitSame = true, ownSame = true, flushed = true, longQueue = true;
+	const auto partPlace = [](int part) { return Point2D { part ? 131 : 128, part ? 119 : 128 }; };
+	for (int write = 0; write < 2; ++write) for (const auto& place : places) for (int i = 0; i < 16; ++i)
+	{
+		static byte expected[4][65536]; memset(expected, 0, sizeof(expected));
+		static byte own[65536]; memset(own, 0, sizeof(own));
+		RectangleStruct areas[2]; VoxelCacheStruct* entries[2]; float shapes[2][6];
+		auto& blitter = write ? plainWrite : plain;
+		const int variant = i % 4; // both cached, one new, both new, turret without samples
+
+		Clear(); const auto background = std::vector<WORD>(Screen, Screen + Width * Height);
+		StartVehicle();
+		for (int part = 0; part < 2; ++part)
+		{
+			Prepare(i * .39, i * .7, 1, part ? TurretPart : HullPart);
+			IsCacheable = !(part && variant == 3); RenderVoxel(shapes[part]);
+			const auto offset = reinterpret_cast<const int*>(shapes[part]);
+			const auto at = partPlace(part);
+			areas[part] = { at.X + offset[0], at.Y + offset[1], offset[4], offset[5] };
+			const auto picture = VoxelSamples::GetCurrent();
+			for (int y = 0; y < offset[5]; ++y) for (int x = 0; x < offset[4]; ++x)
+			{
+				const int to = (areas[part].Y + y) * 256 + areas[part].X + x;
+				const byte normal = VoxelSamples::Buffer[(offset[3] + y) * 256 + offset[2] + x];
+				if (normal) own[to] = vehicleColors[normal];
+				for (int s = 0; s < 4; ++s) if (const byte c = picture ? picture->Samples[s][y * picture->Width + x] : normal) expected[s][to] = vehicleColors[c];
+			}
+			const bool fresh = variant == 2 || (variant == 1 && part);
+			entries[part] = Store(shapes[part]);
+			DrawPart(fresh ? nullptr : entries[part], shapes[part], at.X, at.Y);
+		}
+		ownSame &= !memcmp(own, VehiclePixels, sizeof(own));
+
+		const int left = std::min(areas[0].X, areas[1].X), top = std::min(areas[0].Y, areas[1].Y);
+		RectangleStruct area { left, top, std::max(areas[0].X + areas[0].Width, areas[1].X + areas[1].Width) - left, std::max(areas[0].Y + areas[0].Height, areas[1].Y + areas[1].Height) - top };
+		DrawVehicle(area, blitter, place[0], place[1]);
+		vehicle &= !IsAssembling;
+		const auto drawn = Finished(); const auto drawnDepth = DepthPixels;
+		for (int y = 0; y < Height; ++y) for (int x = 0; x < Width; ++x)
+		{
+			const int sx = x - place[0] + 128, sy = y - place[1] + 128;
+			const WORD ground = background[y * Width + x]; WORD wanted = ground; int covered = 0;
+			if (sx >= area.X && sy >= area.Y && sx < area.X + area.Width && sy < area.Y + area.Height)
+			{
+				int r = 2, g = 2, b = 2;
+				for (const auto& sample : expected)
+				{
+					const byte color = sample[sy * 256 + sx]; const WORD c = color ? palette[color] : ground; covered += color != 0;
+					r += c >> 11; g += c >> 5 & 63; b += c & 31;
+				}
+				wanted = WORD(r / 4 << 11 | g / 4 << 5 | b / 4);
+			}
+			vehicle &= wanted == drawn[y * Width + x];
+			vehicleSmooth |= covered > 0 && covered < 4;
+			vehicleDepth &= (drawnDepth[y * Width + x] != 0xFFFF) == (write && covered >= 2);
+		}
+
+		if (variant) continue;
+		auto again = [&](int split, SpriteBlitter& with) { StartVehicle(); for (int part = 0; part < 2; ++part) DrawPart(entries[part], nullptr, partPlace(part).X, partPlace(part).Y); DrawVehicle(area, with, place[0], place[1], split); };
+		Clear(); again(16, blitter); splitSame &= Finished() == drawn && DepthPixels == drawnDepth;
+
+		// So many vehicles that the queue and the memory for copies fill up several times
+		// Drawing them all at once has to give the same picture as waiting for every single one.
+		Clear(); for (int j = 0; j < 3000; ++j) again(0, plainWrite);
+		const auto crowd = Finished(); const auto crowdDepth = DepthPixels;
+		Clear(); for (int j = 0; j < 3000; ++j) { again(0, plainWrite); ThreadedDrawing::Finish(); }
+		longQueue &= Finished() == crowd && DepthPixels == crowdDepth;
+		Clear(); again(0, blitter); longQueue &= Finished() == drawn && DepthPixels == drawnDepth;
+	}
+	Check(ownSame, "the game's own vehicle picture is as expected");
+	Check(vehicle, "every pixel of a vehicle is the average of its four samples");
+	Check(vehicleSmooth, "vehicles have smooth edges");
+	Check(vehicleDepth, "vehicles hide what is behind them where at least half is covered");
+	Check(splitSame, "vehicles drawn in two pieces look the same");
+	Check(longQueue, "still correct after thousands of vehicles");
+
+	{
+		// The cache is emptied between the parts: this vehicle is drawn without samples once
+		float hullShape[6], turretShape[6];
+		Prepare(1, 1, 1, HullPart); IsCacheable = true; RenderVoxel(hullShape); const auto hullEntry = Store(hullShape);
+		StartVehicle(); DrawPart(hullEntry, nullptr, 128, 128);
+		CallSite<0x706AE0, 0>::Original = [](DWORD, DWORD) -> DWORD { return 0; };
+		CallSite<0x706AE0, 0>::AfterFlush(0, 0);
+		memset(arena, 0xEE, sizeof(arena)); Write(0x887468, cache + 2, 4);
+		Prepare(1, 1, 1, TurretPart); RenderVoxel(turretShape); DrawPart(Store(turretShape), nullptr, 131, 119);
+		std::vector<WORD> wanted;
+		Clear(); wanted.assign(Screen, Screen + Width * Height);
+		for (int y = 0; y < 256; ++y) for (int x = 0; x < 256; ++x) if (const byte c = VehiclePixels[y * 256 + x]) if (y - 28 >= 0 && y - 28 < Height) wanted[(y - 28) * Width + x + 172] = palette[c];
+		DrawVehicle({ 60, 60, 140, 140 }, plain, 300, 100);
+		flushed = Finished() == wanted;
+	}
+	Check(flushed, "emptying the cache halfway is harmless");
+
 	// Pictures: normal, sampled and what an unlimited number of samples would give
 	Write(0x887468, cache + 2, 4); VoxelSamples::RemoveAll();
 	Clear();
@@ -424,19 +575,50 @@ int __cdecl main(int count, char** arguments)
 		}
 		pictures[sampled] = Finished();
 	}
+	// The same renderer with 256 samples for every pixel
 	constexpr int Many = 16;
-	for (int a = 0; a < Many * Many; ++a)
+	static VoxelRasterizer::Rasterizer<Many> fine;
+	for (int p = 0; p < Width * Height; ++p) { reference[p * 3] = (ground[p] >> 11) * 512.0; reference[p * 3 + 1] = (ground[p] >> 5 & 63) * 256.0; reference[p * 3 + 2] = (ground[p] & 31) * 512.0; }
+	for (int i = 0; i < 6; ++i)
 	{
-		Clear(); VoxelSamples::RemoveAll(); Write(0x887468, cache + 2, 4);
-		for (int i = 0; i < 6; ++i)
+		Prepare(i * .45 + .2, i * .4); VoxelSamples::Render(shape);
+		const auto area = *VoxelSamples::GetCurrent(); const auto offset = reinterpret_cast<const int*>(shape);
+		VoxelSamples::DrawModel(fine, area);
+		std::vector<byte> row(area.Width);
+		for (int y = 0; y < area.Height; ++y) for (int a = 0; a < Many * Many; ++a)
 		{
-			Prepare(i * .45 + .2, i * .4);
-			for (int s = 0; s < VoxelSamples::SectionCount; ++s) for (auto& corner : VoxelSamples::Sections[s].Corners)
-				{ corner[0] += (a % Many + .5f) / Many - .5f; corner[1] += (a / Many + .5f) / Many - .5f; }
-			IsCacheable = false; RenderVoxel(shape); DrawCached(Store(shape), compressed, 32 + i * 52, 32);
+			fine.Read(row.data(), area.X, area.Y + y, area.Width, a);
+			for (int x = 0; x < area.Width; ++x) if (row[x])
+			{
+				const int p = (32 + offset[1] + y) * Width + 32 + i * 52 + offset[0] + x;
+				if (p < 0 || p >= Width * Height) continue;
+				const WORD c = palette[row[x]], g = ground[p];
+				reference[p * 3] += ((c >> 11) - (g >> 11)) * 2.0; reference[p * 3 + 1] += (c >> 5 & 63) - (g >> 5 & 63); reference[p * 3 + 2] += ((c & 31) - (g & 31)) * 2.0;
+			}
 		}
-		const auto one = Finished();
-		for (int p = 0; p < Width * Height; ++p) { reference[p * 3] += (one[p] >> 11) * 2.0; reference[p * 3 + 1] += one[p] >> 5 & 63; reference[p * 3 + 2] += (one[p] & 31) * 2.0; }
+	}
+
+	// With and without shades, only the first of which the game really uses
+	bool sameColors = true;
+	for (int on = 0; on < 2; ++on)
+	{
+		*reinterpret_cast<BOOL*>(0xB43184) = on;
+		Prepare(.7, .5); VoxelSamples::Render(shape); const auto area = *VoxelSamples::GetCurrent();
+		int counts[2][256] {};
+		for (int i = 0; i < area.Width * area.Height; ++i) { ++counts[0][VoxelSamples::Buffer[(area.Y + i / area.Width) * 256 + area.X + i % area.Width]]; for (const auto sample : area.Samples) ++counts[1][sample[i]]; }
+		for (int c = 0; c < 256; ++c) sameColors &= std::abs(counts[0][c] * 4 - counts[1][c]) <= counts[0][c] * 2 + 60;
+	}
+	Check(sameColors, "the colors are those of the game");
+
+	// The new renderer has to put the model where the game does: moving it in any direction must be a worse match
+	{
+		Prepare(.7, .5); VoxelSamples::Render(shape);
+		const auto area = *VoxelSamples::GetCurrent(); int matches[3][3] {};
+		for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) for (int y = 1; y < area.Height - 1; ++y) for (int x = 1; x < area.Width - 1; ++x) for (const auto sample : area.Samples)
+			matches[dy + 1][dx + 1] += sample[(y + dy) * area.Width + x + dx] == VoxelSamples::Buffer[(area.Y + y) * 256 + area.X + x];
+		bool best = true; for (auto& line : matches) for (int m : line) best &= m <= matches[1][1];
+		printf("match with the game's picture: %d, moved by a pixel: left %d right %d up %d down %d\n", matches[1][1], matches[1][0], matches[1][2], matches[0][1], matches[2][1]);
+		Check(best, "models are in the same place as before");
 	}
 	double errors[2] {}; int pixels = 0;
 	for (int p = 0; p < Width * Height; ++p)
@@ -460,6 +642,27 @@ int __cdecl main(int count, char** arguments)
 		static byte key; const double store = Measure([&](int) { VoxelSamples::Store(&key); }); VoxelSamples::Remove(&key);
 		const auto picture = VoxelSamples::GetCurrent();
 		printf("%3dx%-3d build: normal %.1f us, supersampled %.1f us + %.1f us to keep it\n", picture->Width, picture->Height, once, sampled, store);
+	}
+	{
+		VoxelCacheStruct* entries[2];
+		Write(0x887468, cache + 2, 4); VoxelSamples::RemoveAll();
+		for (int part = 0; part < 2; ++part) { Prepare(.7, .5, 1, part ? TurretPart : HullPart); IsCacheable = true; RenderVoxel(shape); entries[part] = Store(shape); }
+		Clear(); Threads = 0;
+		for (int sampled = 0; sampled < 2; ++sampled)
+		{
+			// Without anything waiting for the workers: only what the game thread itself does
+			double best = 1e9;
+			for (int run = 0; run < 60; ++run)
+			{
+				ThreadedDrawing::Finish(); const double start = Milliseconds();
+				for (int j = 0; j < 40; ++j) { if (sampled) StartVehicle(); DrawPart(entries[0], nullptr, 128, 128); DrawPart(entries[1], nullptr, 131, 119);
+					RectangleStruct clip { 0, 0, Width, Height }, bounds { 0, 0, 256, 256 }, area { 98, 98, 60, 56 }, to { 100, 100, 60, 56 };
+					VehicleSite::Vehicle(DWORD(&::Target), DWORD(&clip), DWORD(&to), DWORD(&VehicleSurface), DWORD(&bounds), DWORD(&area), DWORD(&plain), 0, 0, 1000, 0, 0); }
+				best = std::min(best, (Milliseconds() - start) * 1000 / 40);
+			}
+			printf("drawing a vehicle from two parts, on the game thread: %s %.1f us\n", sampled ? "supersampled" : "normal", best);
+		}
+		ThreadedDrawing::Finish();
 	}
 	Write(0x887468, cache + 2, 4); Clear();
 	entry = build(.7);

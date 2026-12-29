@@ -2,13 +2,14 @@
 
 #include <Windows.h>
 
-// Supersampling of vehicles and other objects made of voxels. The game's own code draws the model four more times, each
-// time moved by a fraction of a pixel. ThreadedDrawing draws all four pictures on top of the same background and takes
+// Supersampling of vehicles and other objects made of voxels. The model is drawn again at twice the size, which gives
+// four samples for every pixel. ThreadedDrawing draws each of the four pictures on top of the same background and takes
 // the average, so that depth, lighting, house colors and translucency keep working. Everything else, such as the size
 // and position of the picture and the game's own cache, stays the same.
 namespace VoxelSamples
 {
-	constexpr int Count = 4;
+	constexpr int Scale = 2;
+	constexpr int Count = Scale * Scale;
 
 	struct Picture
 	{

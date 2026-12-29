@@ -425,6 +425,7 @@
     <ClInclude Include="src\Misc\FastOreSparkles.h" />
     <ClInclude Include="src\Misc\FastRedraws.h" />
     <ClInclude Include="src\Misc\ThreadedDrawing.h" />
+    <ClInclude Include="src\Misc\VoxelRasterizer.h" />
     <ClInclude Include="src\Misc\VoxelSamples.h" />
     <ClInclude Include="src\Misc\FlyingStrings.h" />
     <ClInclude Include="src\Misc\FrameProfiler.h" />

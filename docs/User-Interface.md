@@ -624,7 +624,8 @@ ThreadedDrawing.Threads=0  ; integer
 
 - Vehicles, aircraft and other objects made of voxels can be drawn with smoother edges and details. This is a prototype and turned off by default. The game logic is not affected.
   - It requires [threaded drawing](#threaded-drawing) and has no effect without it.
-  - Every new picture of a voxel object takes about five times as long to make. The game keeps these pictures, so this is only noticeable when many vehicles turn at the same time.
+  - Voxel objects are drawn at 2x resolution in each direction, and blended with what is behind them when they are scaled back to their original size.
+  - Every new picture of a voxel object takes about five to nine times as long to make. The game keeps these pictures, so this is only noticeable when many vehicles turn at the same time.
   - Shadows, debris, projectiles, cloaking effects and objects that the game does not keep pictures of look the same as before.
 
 In `RA2MD.INI`:

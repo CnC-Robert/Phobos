@@ -18,6 +18,7 @@
 #include <intrin.h>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 struct ThreadedDrawing::Statistics ThreadedDrawing::Statistics = {};
 
@@ -27,7 +28,23 @@ namespace ThreadedDrawingImpl
 	constexpr int MaxBands = 64;
 	constexpr unsigned int QueueSize = 4096; // must be a power of two
 	constexpr int MaxThreads = 8;
-	constexpr int CopySize = 0x200000;
+	constexpr int CopySize = 0x400000;
+
+	// A voxel picture that belongs to a vehicle. The game puts the body, turret and barrel together on a surface of its
+	// own before it draws the result, which would lose the samples. Every row is put together again with them instead.
+	struct Part
+	{
+		const byte* Samples[VoxelSamples::Count];
+		const byte* Colors; // from the picture to the game's surface
+		int Pitch;          // 0 for compressed pictures
+		int Skip;           // pixels to the left of the visible part, compressed pictures only
+		int Left;           // position on the game's surface
+		int Top;
+		int Length;
+		int Rows;
+	};
+
+	constexpr int MaxParts = 8;
 
 	// Everything that the game's row loops at 0x437D9D and 0x437889 keep track of.
 	struct Job
@@ -55,6 +72,10 @@ namespace ThreadedDrawingImpl
 		int Bottom;
 		WORD Tint;
 		const byte* Samples[VoxelSamples::Count]; // replace the source if there are any
+		const Part* Parts;   // the same for a vehicle, nullptr if there are none
+		int PartCount;
+		int PartsLeft;       // where the visible part of the vehicle starts
+		int PartsTop;
 	};
 
 	// Written by the game thread: Jobs, Recorded. Written by the thread that has claimed the band: Drawn.
@@ -84,6 +105,7 @@ namespace ThreadedDrawingImpl
 	bool Installed = false;
 	bool Enabled = false;
 	bool Started = false;
+	bool SamplingInstalled = false;
 	int SpriteCalls = 0; // only the game's sprite functions may lock surfaces without waiting
 	bool SourceIsTemporary = false;
 
@@ -186,6 +208,45 @@ namespace ThreadedDrawingImpl
 		depth.Write(depths);
 	}
 
+	const byte* GetNextRow(const byte* row, int pitch)
+	{
+		return row + (pitch ? pitch : *reinterpret_cast<const WORD*>(row));
+	}
+
+	// Adds a row of a part to a row of the whole vehicle, the same way as the game's functions at 0x491820 and 0x4914C0.
+	void AddPart(byte* target, const Part& part, const byte* row)
+	{
+		target += part.Left;
+
+		if (part.Pitch)
+		{
+			for (int x = 0; x < part.Length; ++x)
+			{
+				if (row[x])
+					target[x] = part.Colors[row[x]];
+			}
+
+			return;
+		}
+
+		const auto end = GetNextRow(row, 0);
+		row += sizeof(WORD);
+
+		for (int x = -part.Skip; x < part.Length && row < end; ++row)
+		{
+			if (!*row)
+			{
+				x += *++row;
+				continue;
+			}
+
+			if (x >= 0)
+				target[x] = part.Colors[*row];
+
+			++x;
+		}
+	}
+
 	void DrawRows(const Job& job, int top, int bottom)
 	{
 		using Compressed = void(__thiscall*)(void*, byte*, const byte*, int, int, int, WORD*, WORD*, int, int, const char*);
@@ -217,6 +278,19 @@ namespace ThreadedDrawingImpl
 		const bool sampled = job.Samples[0] != nullptr;
 		const byte* samples[VoxelSamples::Count];
 		std::copy(std::begin(job.Samples), std::end(job.Samples), samples);
+		Part parts[MaxParts];
+		byte vehicle[VoxelSamples::Count][VoxelSamples::BufferPitch];
+
+		for (int i = 0; i < job.PartCount; ++i)
+		{
+			parts[i] = job.Parts[i];
+
+			for (int y = parts[i].Top; y < std::min(job.PartsTop, parts[i].Top + parts[i].Rows); ++y)
+			{
+				for (auto& sample : parts[i].Samples)
+					sample = GetNextRow(sample, parts[i].Pitch);
+			}
+		}
 
 		auto drawRow = [&](const byte* row)
 		{
@@ -238,9 +312,34 @@ namespace ThreadedDrawingImpl
 
 		for (int y = job.Top; y < bottom; ++y)
 		{
+			if (job.PartCount)
+			{
+				const int vehicleRow = job.PartsTop + y - job.Top;
+
+				if (y >= top)
+					memset(vehicle, 0, sizeof(vehicle));
+
+				for (int i = 0; i < job.PartCount; ++i)
+				{
+					auto& part = parts[i];
+					if (vehicleRow < part.Top || vehicleRow >= part.Top + part.Rows)
+						continue;
+
+					for (int sample = 0; sample < VoxelSamples::Count; ++sample)
+					{
+						if (y >= top)
+							AddPart(vehicle[sample], part, part.Samples[sample]);
+
+						part.Samples[sample] = GetNextRow(part.Samples[sample], part.Pitch);
+					}
+				}
+			}
+
 			if (y >= top)
 			{
-				if (sampled)
+				if (job.PartCount)
+					DrawSamples(target, depthRow, job.Length, [&](int i) { drawRow(vehicle[i] + job.PartsLeft); });
+				else if (sampled)
 					DrawSamples(target, depthRow, job.Length, [&](int i) { drawRow(samples[i]); });
 				else
 					drawRow(source);
@@ -249,7 +348,7 @@ namespace ThreadedDrawingImpl
 			if (sampled)
 			{
 				for (auto& sample : samples)
-					sample += compressed ? *reinterpret_cast<const WORD*>(sample) : job.SourcePitch;
+					sample = GetNextRow(sample, job.SourcePitch);
 			}
 
 			target += job.TargetPitch;
@@ -490,6 +589,7 @@ namespace ThreadedDrawingImpl
 				job.Top = offset / pitch;
 				job.Bottom = job.Top + height;
 				job.Samples[0] = nullptr;
+				job.PartCount = 0;
 				return &job;
 			}
 		}
@@ -549,28 +649,28 @@ namespace ThreadedDrawingImpl
 	bool IsFreshVoxel = false; // drawing what is in the game's voxel buffer now
 
 	// The game has already skipped the rows above the visible part.
-	void AddStoredSamples(Job& job, const byte* first, int rows)
+	bool GetStoredSamples(const byte* (&samples)[VoxelSamples::Count], const byte* first, const byte* source, int length, int rows)
 	{
 		const auto pPicture = StoredSamples;
 
-		if (!pPicture || job.Length > VoxelSamples::BufferPitch)
-			return;
+		if (!pPicture || length > VoxelSamples::BufferPitch)
+			return false;
 
 		int skipped = 0;
-		for (; first < job.Source && skipped < pPicture->Height; ++skipped)
-			first += *reinterpret_cast<const WORD*>(first);
+		for (; first < source && skipped < pPicture->Height; ++skipped)
+			first = GetNextRow(first, 0);
 
-		if (first != job.Source || skipped + rows > pPicture->Height)
-			return;
+		if (first != source || skipped + rows > pPicture->Height)
+			return false;
 
 		for (int i = 0; i < VoxelSamples::Count; ++i)
 		{
-			auto sample = pPicture->Samples[i];
+			samples[i] = pPicture->Samples[i];
 			for (int y = 0; y < skipped; ++y)
-				sample += *reinterpret_cast<const WORD*>(sample);
-
-			job.Samples[i] = sample;
+				samples[i] = GetNextRow(samples[i], 0);
 		}
+
+		return true;
 	}
 
 	// Where the visible part starts within the samples, or -1 if there are none for it.
@@ -593,6 +693,98 @@ namespace ThreadedDrawingImpl
 
 	const byte* StoredPicture = nullptr;
 
+	// ---- Vehicles ----
+
+	Part Parts[MaxParts];
+	std::vector<byte> PartData[MaxParts]; // of pictures that are not in the cache
+	int PartCount = 0;
+	bool IsAssembling = false; // the game is putting a vehicle together, and all parts so far are known
+	bool HasSampledPart = false;
+
+	const Surface* GetVehicleSurface()
+	{
+		return *reinterpret_cast<const Surface* const*>(0xB1D13C);
+	}
+
+	void StartVehicle()
+	{
+		PartCount = 0;
+		HasSampledPart = false;
+		IsAssembling = SamplingInstalled && Enabled && Active.load(std::memory_order_relaxed);
+	}
+
+	// Where something starts on the surface that vehicles are put together on, or -1 if it is somewhere else.
+	int GetVehicleOffset(const byte* pixels, int length, int rows)
+	{
+		constexpr int size = VoxelSamples::BufferPitch;
+		const auto pSurface = GetVehicleSurface();
+
+		if (!pSurface || length <= 0 || rows <= 0)
+			return -1;
+
+		const auto offset = reinterpret_cast<DWORD>(pixels) - reinterpret_cast<DWORD>(static_cast<const BSurface*>(pSurface)->Buffer.Buffer);
+		return offset < size * size && static_cast<int>(offset % size) + length <= size && static_cast<int>(offset / size) + rows <= size
+			? static_cast<int>(offset) : -1;
+	}
+
+	// The next part, if the game draws one. Its samples still have to be set. Without all parts there can be no samples.
+	Part* AddVehiclePart(const Surface* pTarget, const byte* target, int pitch, const void* pBlitter, DWORD expectedBlitter, int length, int rows)
+	{
+		if (!IsAssembling || pTarget != GetVehicleSurface())
+			return nullptr;
+
+		const int offset = GetVehicleOffset(target, length, rows);
+
+		if (offset < 0 || pitch != VoxelSamples::BufferPitch || PartCount == MaxParts || *static_cast<const DWORD*>(pBlitter) != expectedBlitter)
+		{
+			IsAssembling = false;
+			return nullptr;
+		}
+
+		auto& part = Parts[PartCount];
+		PartData[PartCount++].clear();
+		part.Colors = static_cast<const byte* const*>(pBlitter)[1];
+		part.Left = offset % VoxelSamples::BufferPitch;
+		part.Top = offset / VoxelSamples::BufferPitch;
+		part.Length = length;
+		part.Rows = rows;
+		return &part;
+	}
+
+	int GetPartsSize()
+	{
+		size_t size = sizeof(Part) * PartCount + alignof(Part);
+		for (int i = 0; i < PartCount; ++i)
+			size += PartData[i].size();
+
+		return static_cast<int>(size);
+	}
+
+	// Keeps the parts until the vehicle has been drawn. There has to be room for them.
+	void AddParts(Job& job, int offset)
+	{
+		CopiesEnd = (CopiesEnd + alignof(Part) - 1) & ~(alignof(Part) - 1);
+		const auto parts = reinterpret_cast<Part*>(Copies + CopiesEnd);
+		CopiesEnd += sizeof(Part) * PartCount;
+
+		for (int i = 0; i < PartCount; ++i)
+		{
+			parts[i] = Parts[i];
+
+			if (const auto& data = PartData[i]; !data.empty())
+			{
+				const auto copy = CopyRows(data.data(), 0, static_cast<int>(data.size()), 1);
+				for (auto& sample : parts[i].Samples)
+					sample = copy + (sample - data.data());
+			}
+		}
+
+		job.Parts = parts;
+		job.PartCount = PartCount;
+		job.PartsLeft = offset % VoxelSamples::BufferPitch;
+		job.PartsTop = offset / VoxelSamples::BufferPitch;
+	}
+
 	bool __fastcall RecordCompressed(const Registers& game)
 	{
 		if (!IsGameThread())
@@ -613,7 +805,21 @@ namespace ThreadedDrawingImpl
 		const auto pJob = GetJob(game.Stack<Surface*>(0x1C), pBlitter, game.Stack<byte*>(0x88), game.Stack<int>(0x94), game.EAX);
 
 		if (!pJob)
+		{
+			if (const auto pPart = AddVehiclePart(game.Stack<Surface*>(0x1C), game.Stack<byte*>(0x88), game.Stack<int>(0x94), pBlitter, 0x7E5B00, length, game.EAX))
+			{
+				const auto source = reinterpret_cast<const byte*>(game.EDI);
+				pPart->Pitch = 0;
+				pPart->Skip = game.Stack<int>(0x98);
+
+				if (GetStoredSamples(pPart->Samples, StoredPicture, source, length, game.EAX))
+					HasSampledPart = true;
+				else
+					std::fill(std::begin(pPart->Samples), std::end(pPart->Samples), source);
+			}
+
 			return false;
+		}
 
 		pJob->Tint = game.Stack<WORD>(0xB0);
 		pJob->Function = GetFunction(pBlitter, pJob->Tint ? 2 : 1);
@@ -633,7 +839,10 @@ namespace ThreadedDrawingImpl
 		pJob->SlopeAdd = game.Stack<int>(0x20);
 		pJob->SlopeLimit = game.Stack<int>(0x24);
 		pJob->SlopeStep = game.Stack<const int*>(0x38)[4];
-		AddStoredSamples(*pJob, StoredPicture, game.EAX);
+
+		if (!GetStoredSamples(pJob->Samples, StoredPicture, pJob->Source, length, game.EAX))
+			pJob->Samples[0] = nullptr;
+
 		AddJob(*pJob);
 		return true;
 	}
@@ -648,8 +857,11 @@ namespace ThreadedDrawingImpl
 		const int length = game.Stack<int>(0x54);
 		const int rows = game.ESI;
 		const int freshOffset = GetFreshOffset(game.Stack<const byte*>(0x60), sourcePitch, length, rows);
+		const auto source = game.Stack<const byte*>(0x60);
+		const bool isVehicle = IsAssembling && HasSampledPart && sourcePitch == VoxelSamples::BufferPitch;
+		const int vehicleOffset = isVehicle ? GetVehicleOffset(source, length, rows) : -1;
 		const int pictures = freshOffset >= 0 ? VoxelSamples::Count : 1;
-		const int size = SourceIsTemporary ? length * rows * pictures : 0;
+		const int size = vehicleOffset >= 0 ? GetPartsSize() : SourceIsTemporary ? length * rows * pictures : 0;
 
 		if (sourcePitch <= 0 || length <= 0 || !ReserveCopy(size))
 		{
@@ -660,15 +872,44 @@ namespace ThreadedDrawingImpl
 		const auto pJob = GetJob(game.Stack<Surface*>(0x30), pBlitter, reinterpret_cast<byte*>(game.EDX), game.Stack<int>(0x68), game.ESI);
 
 		if (!pJob)
+		{
+			if (const auto pPart = AddVehiclePart(game.Stack<Surface*>(0x30), reinterpret_cast<const byte*>(game.EDX), game.Stack<int>(0x68), pBlitter, 0x7E5B58, length, rows))
+			{
+				// The game will use this memory again for the next part.
+				auto& data = PartData[PartCount - 1];
+				const auto pPicture = freshOffset >= 0 ? VoxelSamples::GetCurrent() : nullptr;
+				const int pitch = pPicture ? pPicture->Width : sourcePitch;
+				data.resize(length * rows * pictures);
+
+				for (int i = 0; i < pictures; ++i)
+				{
+					const auto rowsBegin = pPicture ? pPicture->Samples[i] + freshOffset : source;
+					for (int y = 0; y < rows; ++y)
+						memcpy(data.data() + (i * rows + y) * length, rowsBegin + y * pitch, length);
+				}
+
+				for (int i = 0; i < VoxelSamples::Count; ++i)
+					pPart->Samples[i] = data.data() + (pPicture ? i * rows * length : 0);
+
+				pPart->Pitch = length;
+				pPart->Skip = 0;
+				HasSampledPart |= pPicture != nullptr;
+			}
+
 			return false;
+		}
 
 		pJob->Tint = game.Stack<WORD>(0x80);
 		pJob->Function = GetFunction(pBlitter, pJob->Tint ? 2 : 1);
-		pJob->Source = game.Stack<const byte*>(0x60);
+		pJob->Source = source;
 		pJob->SourcePitch = sourcePitch;
 		pJob->Length = length;
 
-		if (size && freshOffset >= 0)
+		if (vehicleOffset >= 0)
+		{
+			AddParts(*pJob, vehicleOffset);
+		}
+		else if (size && freshOffset >= 0)
 		{
 			const auto pPicture = VoxelSamples::GetCurrent();
 			for (int i = 0; i < VoxelSamples::Count; ++i)
@@ -952,6 +1193,17 @@ namespace ThreadedDrawingImpl
 			return result;
 		}
 
+		// A vehicle that was just put together, or the last piece of it
+		static DWORD __fastcall Vehicle(DWORD ecx, DWORD edx, StackArgument<I>... args)
+		{
+			const auto result = TemporarySprite(ecx, edx, args...);
+
+			if (IsGameThread())
+				IsAssembling = false;
+
+			return result;
+		}
+
 		// A voxel picture from the game's cache
 		static DWORD __fastcall CachedVoxel(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
@@ -992,6 +1244,7 @@ namespace ThreadedDrawingImpl
 				if (VoxelSamples::IsStored(pEntry->Buffer))
 				{
 					Finish();
+					IsAssembling = false; // its parts may be gone
 					VoxelSamples::Remove(pEntry->Buffer);
 				}
 
@@ -1004,6 +1257,7 @@ namespace ThreadedDrawingImpl
 		static DWORD __fastcall AfterFlush(DWORD ecx, DWORD edx, StackArgument<I>... args)
 		{
 			Finish();
+			IsAssembling = false; // its parts are gone
 			VoxelSamples::RemoveAll();
 			return Original(ecx, edx, args...);
 		}
@@ -1018,7 +1272,6 @@ namespace ThreadedDrawingImpl
 	template<DWORD address, size_t stackArguments>
 	using CallSite = Call<address, std::make_index_sequence<stackArguments>>;
 
-	bool SamplingInstalled = false;
 	bool IsCacheable = false; // otherwise the game builds the picture again in every frame
 
 	float* __fastcall RenderVoxel(float* result)
@@ -1082,8 +1335,8 @@ void ThreadedDrawing::Install(int threads)
 	CallSite<0x707736, 13>::Install(&CallSite<0x707736, 13>::CachedVoxel);
 	CallSite<0x4AF323, 10>::Install(&CallSite<0x4AF323, 10>::TemporarySprite);
 	CallSite<0x73B377, 10>::Install(&CallSite<0x73B377, 10>::TemporarySprite);
-	CallSite<0x73B3E5, 10>::Install(&CallSite<0x73B3E5, 10>::TemporarySprite);
-	CallSite<0x73B446, 10>::Install(&CallSite<0x73B446, 10>::TemporarySprite);
+	CallSite<0x73B3E5, 10>::Install(&CallSite<0x73B3E5, 10>::Vehicle);
+	CallSite<0x73B446, 10>::Install(&CallSite<0x73B446, 10>::Vehicle);
 
 	// These throw away the cached voxel pictures when the cache is full.
 	CallSite<0x706AE0, 0>::Install(&CallSite<0x706AE0, 0>::AfterFlush);
@@ -1123,6 +1376,13 @@ DEFINE_HOOK(0x706640, TechnoClass_DrawVoxel_Supersampling, 0x5)
 		IsCacheable = key != -1 && pCache && !pThis->GetTechnoType()->DisableVoxelCache;
 	}
 
+	return 0;
+}
+
+// The game is about to put the parts of a vehicle together.
+DEFINE_HOOK(0x73B586, UnitClass_DrawVXL_Supersampling, 0x7)
+{
+	ThreadedDrawingImpl::StartVehicle();
 	return 0;
 }
 
